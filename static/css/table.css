@@ -496,12 +496,11 @@
     padding: 1px 6px; border-radius: 99px; letter-spacing: 1px;
   }
 
-  /* An upright hand shows the colored back above a narrow ivory cap.
-     Discards lie flat and expose the layered base toward the viewer. */
+  /* A low-sheen ivory face. Standing tiles show only a thin muted spine. */
   .tile {
-    --porcelain: linear-gradient(180deg, #faf9f8, #f2f1f0 75%, #efefef);
-    --ivory-rim: linear-gradient(90deg, #939193, #cdcbca 8%, #c3c1c0 90%, #888888);
-    --tile-shadow: 0 1px 1px #10121cde, 0 3px 4px #04080d70;
+    --porcelain: linear-gradient(174deg, #e9e9e6 0%, #e6e5e2 52%, #e2e1df 100%);
+    --ivory-rim: linear-gradient(90deg, #989996, #cacbc6 9%, #bfc2bc 90%, #848885);
+    --tile-shadow: 0 0 0 .6px #0a142451, 0 2px 3px #04080d54;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -513,7 +512,7 @@
     position: relative;
     transition: transform .14s ease-out, box-shadow .14s;
     flex-shrink: 0;
-    box-shadow: var(--tile-shadow), inset 0 1px 1px #fffd, inset 0 -1px 1px #4035301a;
+    box-shadow: var(--tile-shadow), inset 0 1px 1px #ffffff85, inset 0 -1px 1px #393b3815;
     overflow: hidden;
   }
   .tile img {
@@ -526,29 +525,29 @@
   .tile.md { width: 51px; height: 68px; border-bottom-width: 4px; }
   .tile.win-md { width: 38px; height: 52px; }
   .tile.lg {
-    --tile-shadow: 0 0 1px 1px #0c111b99, 0 4px 7px #0007;
-    --porcelain: linear-gradient(180deg, #f4f4f5, #f6f5f5 12%, #eeeded 94%, #e5e3e1);
-    --ivory-rim: linear-gradient(180deg, var(--cap) 0 4px, #bab8b8 4px, #d6d3d2 11px, #b2b0af 11.5px);
+    --tile-shadow: 0 0 0 .6px #141c277a, 0 3px 6px #06122166;
+    --ivory-rim: linear-gradient(180deg, #707c6a 0%, #9ba695 2.3%, #b8bdb4 5%,
+      #b7b7b8 8.3%, #c4c4c1 10%, #a5a6a4 26%, #9d9d9b);
     width: var(--lg-w);
-    height: calc(var(--lg-w) * 1.58);
-    border-width: 11px 1px 1px;
-    border-radius: 6px;
-    padding: 1px;
-    box-shadow: var(--tile-shadow), inset 0 1px 1px #fff, inset 0 -1px 2px #0001;
+    height: calc(var(--lg-w) * 1.6);
+    border-width: calc(var(--lg-w) * .15) 1px 1px;
+    border-radius: 5px 5px 5.5px 5.5px;
+    padding: 0;
+    box-shadow: var(--tile-shadow), inset 0 1px 2px #66686226, inset 0 -1px 1px #fff8;
   }
-  .tile.lg img { filter: drop-shadow(0 1px .5px #fff) drop-shadow(0 -.6px .4px #100b0d22); }
+  .tile.lg img { filter: drop-shadow(0 .6px .2px #ffffff9c); }
   .tile.dora {
-    --porcelain: linear-gradient(135deg, #fff4c9, #ffffff 37%, #fff9e7 62%, #fee9a9);
-    box-shadow: inset 0 0 0 1.5px #eaa82b, 0 0 9px #ffd478b0, var(--tile-shadow);
+    --porcelain: linear-gradient(145deg, #fdf3d3, #f4f0e3 37%, #f6eedc 66%, #f1dfab);
+    box-shadow: inset 0 0 0 1.5px #dba244, 0 0 7px #ffcb6780, var(--tile-shadow);
   }
   .tile.tsumogiri {
-    --porcelain: linear-gradient(170deg, #d3d2d3, #b8b8bb);
+    --porcelain: linear-gradient(170deg, #cccdce, #b1b4b7);
   }
   .tile.tsumogiri img { filter: brightness(.86) saturate(.8); }
   .river-row .tile {
     --base-direction: to bottom;
-    --ivory-rim: linear-gradient(var(--base-direction), #9f9d9e 0%, #b7b6b7 calc(100% - 7px),
-      #d0cecd calc(100% - 6px), #bab7ba calc(100% - 3px), var(--cap) calc(100% - 3px));
+    --ivory-rim: linear-gradient(var(--base-direction), #a1a29f, #b5b8b4 calc(100% - 7px),
+      #cacac5 calc(100% - 6px), #b5b7b1 calc(100% - 3px), var(--cap) calc(100% - 2px));
     border-width: 1px 1px 7px;
     border-radius: 3.5px;
     padding: 0;

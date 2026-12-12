@@ -22,7 +22,7 @@ function clearBotTimer() {
 
 function tileSvgName(pai) {
   // Each of the 34 faces and three red fives has its own view in the sprite.
-  return "riichi.svg#tile-" + pai;
+  return "riichi.svg?v=celadon1#tile-" + pai;
 }
 
 function initSelectors() {
