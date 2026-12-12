@@ -116,41 +116,36 @@ function renderLiveEvalPanel() {
 
   renderRecentPipsPill("playStatsPill", recent10, (ok, len) => {
     const rkTxt = le && le.current_rank ? `第 ${le.current_rank} 位 · ` : "";
-    return `${rkTxt}近10手妙手 ${ok}/${len} · 点击查看实时段位详情`;
+    return `${rkTxt}近10手妙手 ${ok}/${len} · 点击查看本场练习统计`;
   });
 
   if (!le) {
     if (rkEl) rkEl.textContent = "";
-    if (el) el.innerHTML = `<span style="color:#89aba0;">出牌后显示 Prism 操作分与妙手率。</span>`;
+    if (el) el.innerHTML = `<span style="color:#89aba0;">有可选动作后显示操作分、一致率和恶手率。</span>`;
     return;
   }
   if (rkEl) rkEl.textContent = `当前第 ${le.current_rank} 位`;
 
+  if (le.score_version !== PRISM_SCORE_VERSION) {
+    if (el) el.textContent = "当前进程仍使用旧版评分。请在本场结束后重启道场，启用新算法。";
+    return;
+  }
   const mDec = le.match_decisions || 0;
   const st = le.human_stats || {};
-  const rps = le.round_play_score !== null && le.round_play_score !== undefined ? le.round_play_score : "—";
-
   if (el) {
-    el.innerHTML = renderRankCardHtml({
-      heroTitle: "实战段位",
+    el.innerHTML = renderPracticeCardHtml({
+      heroTitle: "本场操作分",
       count: mDec,
-      minUnlock: RANK_MIN_PUZZLES,
       unit: "手",
       score: le.match_play_score,
-      metaLeftUnlocked: `本场 ${mDec} 手`,
-      metaLeftLocked: "满 10 手解锁",
-      showReset: false,
-      hitCount: le.match_hits || 0,
-      hitTotal: mDec,
-      badCount: le.match_bad || 0,
-      badTotal: mDec,
+      hitCount: le.match_hits ?? 0,
+      goodCount: le.match_good,
+      badCount: le.match_bad ?? 0,
+      meanLoss: le.match_mean_loss,
       rightRowsHtml: `
-        <div class="stage-line"><span>本局</span><span><b>${rps}</b></span></div>
+        <div class="stage-line"><span>本局</span><span><b>${formatPracticeScore(le.round_play_score)}</b></span></div>
         <div class="stage-line"><span>和·铳</span><span><b>${st.wins || 0}</b><small>/${st.deal_ins || 0}</small></span></div>
         <div class="stage-line"><span>立·副</span><span><b>${st.riichis || 0}</b><small>/${st.calls || 0}</small></span></div>`,
-      recent10,
-      formLbl: "近10手",
-      hideForm: true,
     });
   }
 }
@@ -266,10 +261,11 @@ function renderHintPanel() {
   }
   el.innerHTML = h.top.map((item, i) => {
     const gap = actionGap(h.top[0].q, item.q);
+    const grade = candidateGrade(h.top[0].q - item.q, i === 0);
     return `<div class="hint-item" title="${gap.tip}">
       <div style="flex:1;">
-        <div style="display:flex;justify-content:space-between;">
-          <b>${i === 0 ? "★ " : ""}${item.label}</b>
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:3px;">
+          <b>${paipuHtml(item.label)} <span class="decision-grade ${grade.kind}">${grade.label}</span></b>
           <span style="color:#7dd3fc;">${gap.text}</span>
         </div>
         <div class="hint-bar-bg"><div class="hint-bar-fill" style="width:${gap.width}%"></div></div>
@@ -410,7 +406,7 @@ function render() {
       }
     }
     const rt = r.ratings;
-    body += `<table class="score-table"><tr><th>玩家</th><th>本局变动</th><th>最新点数</th><th>操作分 (Prism)</th><th>运气分</th></tr>`;
+    body += `<table class="score-table"><tr><th>玩家</th><th>本局变动</th><th>最新点数</th><th title="${PRACTICE_HELP}">操作分 · 一致率</th><th>运气分</th></tr>`;
     for (let s = 0; s < 4; s++) {
       const d = r.deltas[s];
       const dCls = d > 0 ? "delta-pos" : (d < 0 ? "delta-neg" : "");
@@ -419,8 +415,10 @@ function render() {
       if (rt) {
         const ps = rt.play_scores[s];
         const mr = rt.match_rates[s];
-        const pColor = ps >= 85 ? "#4ade80" : (ps >= 68 ? "#f5c542" : "#f87171");
-        playCell = `<b style="color:${pColor};">${ps}</b>` + (mr !== null && mr !== undefined ? ` <small style="color:#94a3b8;">(${mr}%)</small>` : "");
+        if (Number.isFinite(ps)) {
+          playCell = `<b style="color:#fde68a;">${formatPracticeScore(ps)}</b>`
+            + ` <small style="color:#94a3b8;">${formatPracticeRate(mr)}</small>`;
+        }
         const ls = rt.luck_scores[s];
         const lt = rt.luck_tags[s] || "";
         const lColor = ls >= 90 ? "#fde047" : (ls >= 75 ? "#f5c542" : (ls >= 60 ? "#cbd5e1" : (ls >= 45 ? "#c084fc" : "#f87171")));
@@ -468,18 +466,17 @@ function render() {
       body += `<table class="score-table"><tr><th>顺位</th><th>玩家</th><th>终局点数</th><th>操作分</th><th>运气分</th><th>恶手</th></tr>`;
       for (const s of revSeats) {
         const hl = s.seat === povSeat ? "background:rgba(245,197,66,0.12);font-weight:700;" : "";
-        const pColor = s.overall_play >= 85 ? "#4ade80" : (s.overall_play >= 72 ? "#fde68a" : "#fca5a5");
         const lColor = s.overall_luck >= 90 ? "#fde047" : (s.overall_luck >= 75 ? "#f5c542" : (s.overall_luck >= 60 ? "#cbd5e1" : (s.overall_luck >= 45 ? "#c084fc" : "#f87171")));
         const mTag = s.macro_tag ? ` <small style="color:#7dd3fc;">${s.macro_tag}</small>` : "";
         const lTag = s.overall_luck_tag ? ` <small style="color:#94a3b8;">${s.overall_luck_tag}</small>` : "";
-        body += `<tr style="${hl}"><td>第 ${s.rank} 位</td><td>${s.name}</td><td><b>${s.score}</b></td><td><b style="color:${pColor};">${s.overall_play}</b>${mTag}</td><td><b style="color:${lColor};">${s.overall_luck}</b>${lTag}</td><td>${s.bad_moves ?? 0}</td></tr>`;
+        body += `<tr style="${hl}"><td>第 ${s.rank} 位</td><td>${s.name}</td><td><b>${s.score}</b></td><td><b style="color:#fde68a;" title="${PRACTICE_HELP}">${formatPracticeScore(s.overall_play)}</b>${mTag}</td><td><b style="color:${lColor};">${s.overall_luck}</b>${lTag}</td><td>${s.bad_moves ?? 0}</td></tr>`;
       }
       body += `</table>`;
     } else {
       body += `<table class="score-table"><tr><th>顺位</th><th>玩家</th><th>终局点数</th><th>场均操作分</th><th>场均运气分</th></tr>`;
       for (const row of go.standings) {
         const hl = row.seat === 0 ? "background:rgba(245,197,66,0.12);font-weight:700;" : "";
-        body += `<tr style="${hl}"><td>第 ${row.rank} 位</td><td>${row.name}</td><td>${row.score}</td><td><b>${row.avg_play ?? "—"}</b></td><td><b>${row.avg_luck ?? "—"}</b></td></tr>`;
+        body += `<tr style="${hl}"><td>第 ${row.rank} 位</td><td>${row.name}</td><td>${row.score}</td><td><b>${formatPracticeScore(row.avg_play)}</b></td><td><b>${row.avg_luck ?? "—"}</b></td></tr>`;
       }
       body += `</table>`;
     }
@@ -497,12 +494,14 @@ function render() {
         四家复盘未完成：${playFullReviewError}
       </div>`;
     } else if (rev && povRec) {
-      const badN = povRec.bad_moves ?? 0;
-      body += `<div class="win-box" style="font-size:12px;border-color:rgba(74,222,128,0.35);">
-        <b style="color:#4ade80;">四家深度复盘已归档至牌谱库：</b>
-        本场共 <b>${povRec.decisions ?? 0}</b> 手有效决策，一致率 <b>${povRec.match_rate ?? 0}%</b>，恶手 <b style="color:${badN > 0 ? "#fca5a5" : "#4ade80"};">${badN}</b> 手。
+      body += `<div class="win-box" style="font-size:12px;border-color:rgba(74,222,128,0.35);" title="${PRACTICE_HELP}">
+        <b style="color:#4ade80;">四家深度复盘已归档</b> · 我的有效决策 ${povRec.decisions ?? 0} 手
+        · 平均损失 ${formatMeanLoss(povRec.mean_loss)}<br>
+        一致率 <b>${formatPracticeRate(povRec.match_rate)}</b> · 妙手率 <b>${formatPracticeRate(povRec.good_rate)}</b>
+        · 恶手率 <b>${formatPracticeRate(povRec.mistake_rate)}</b>（${povRec.bad_moves ?? 0} 手）
       </div>`;
     }
+    if (gState.game_mode === "4p-red-east") body += `<div class="rank-note">${PRISM_MODE_NOTE}</div>`;
 
     let footerBtns = "";
     if (archivedId && povRec && (povRec.bad_moves ?? 0) > 0) {

@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 120" width="300" height="400">
+  <title>樱月 · 筒子与索子</title>
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#0b1230"/><stop offset=".7" stop-color="#122653"/><stop offset="1" stop-color="#23447e"/>
+    </linearGradient>
+    <linearGradient id="red" x2="0" y2="1">
+      <stop stop-color="#aa1023"/><stop offset="1" stop-color="#f13a27"/>
+    </linearGradient>
+    <linearGradient id="green" x2="0" y2="1">
+      <stop stop-color="#00432e"/><stop offset="1" stop-color="#008452"/>
+    </linearGradient>
+    <g id="pip">
+      <circle r="14"/>
+      <circle r="9.7" fill="none" stroke="#fffdf3" stroke-width="1.9"/>
+      <path fill="none" stroke="#fffdf3" stroke-linecap="round" stroke-width="3.5" d="M0 -5v1M0 4v1M-5 0h1M4 0h1"/>
+    </g>
+    <g id="flower">
+      <path id="floret" fill="#fffef7" d="M0 -6C-8 -12 -5 -20 -1 -18L0 -16L1 -18C5 -20 8 -12 0 -6Z"/>
+      <use href="#floret" transform="rotate(45)"/>
+      <use href="#floret" transform="rotate(90)"/>
+      <use href="#floret" transform="rotate(135)"/>
+      <use href="#floret" transform="rotate(180)"/>
+      <use href="#floret" transform="rotate(225)"/>
+      <use href="#floret" transform="rotate(270)"/>
+      <use href="#floret" transform="rotate(315)"/>
+    </g>
+    <g id="sun">
+      <circle r="43" fill="url(#ink)"/>
+      <circle r="38" fill="none" stroke="#fffdf3" stroke-width="2"/>
+      <g fill="#fffdf3">
+        <path id="ray" d="M0 -20 Q-9 -32 0 -36 Q9 -32 0 -20"/>
+        <use href="#ray" transform="rotate(22.5)"/>
+        <use href="#ray" transform="rotate(45)"/>
+        <use href="#ray" transform="rotate(67.5)"/>
+        <use href="#ray" transform="rotate(90)"/>
+        <use href="#ray" transform="rotate(112.5)"/>
+        <use href="#ray" transform="rotate(135)"/>
+        <use href="#ray" transform="rotate(157.5)"/>
+        <use href="#ray" transform="rotate(180)"/>
+        <use href="#ray" transform="rotate(202.5)"/>
+        <use href="#ray" transform="rotate(225)"/>
+        <use href="#ray" transform="rotate(247.5)"/>
+        <use href="#ray" transform="rotate(270)"/>
+        <use href="#ray" transform="rotate(292.5)"/>
+        <use href="#ray" transform="rotate(315)"/>
+        <use href="#ray" transform="rotate(337.5)"/>
+      </g>
+      <circle r="19" fill="url(#red)" stroke="#fffdf3" stroke-width="2.5"/>
+      <use href="#flower" transform="scale(.84)"/>
+      <circle r="3.3" fill="#fffdf3"/>
+    </g>
+    <g id="stick">
+      <path d="M-10 -15 Q-12 -21 0 -21 Q12 -21 10 -15 L7 -13 V-4 Q12 0 7 4 V13 L10 15 Q12 21 0 21 Q-12 21 -10 15 L-7 13 V4 Q-12 0 -7 -4 V-13 Z"/>
+      <path d="M-2 -13V-6M-2 6V13M-4 0H4" stroke="#fffdf3" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+    </g>
+  </defs>
+  <!-- Named 90 × 120 views keep the marks aligned in rotated hands and rivers. -->
+  <view id="tile-1p" viewBox="0 0 90 120"/>
+  <g transform="translate(0 0)" fill="url(#green)">
+    <use href="#sun" transform="translate(45 60) scale(1)"/>
+  </g>
+  <view id="tile-2p" viewBox="90 0 90 120"/>
+  <g transform="translate(90 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(45 32) scale(1.68)"/>
+    <use href="#pip" transform="translate(45 88) scale(1.68)"/>
+  </g>
+  <view id="tile-3p" viewBox="180 0 90 120"/>
+  <g transform="translate(180 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(17 31) scale(1.14)"/>
+    <use href="#pip" transform="translate(45 60) scale(1.14)"/>
+    <use href="#pip" transform="translate(73 89) scale(1.14)"/>
+  </g>
+  <view id="tile-4p" viewBox="270 0 90 120"/>
+  <g transform="translate(270 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(24 37) scale(1.3)"/>
+    <use href="#pip" transform="translate(66 37) scale(1.3)"/>
+    <use href="#pip" transform="translate(24 83) scale(1.3)"/>
+    <use href="#pip" transform="translate(66 83) scale(1.3)"/>
+  </g>
+  <view id="tile-5p" viewBox="360 0 90 120"/>
+  <g transform="translate(360 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(21 28) scale(1.1)"/>
+    <use href="#pip" transform="translate(69 28) scale(1.1)"/>
+    <use href="#pip" transform="translate(21 92) scale(1.1)"/>
+    <use href="#pip" transform="translate(69 92) scale(1.1)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(45 60) scale(1.1)"/>
+  </g>
+  <view id="tile-6p" viewBox="450 0 90 120"/>
+  <g transform="translate(450 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(26 23) scale(1.15)"/>
+    <use href="#pip" transform="translate(64 23) scale(1.15)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(26 60) scale(1.15)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(64 60) scale(1.15)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(26 97) scale(1.15)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(64 97) scale(1.15)"/>
+  </g>
+  <view id="tile-7p" viewBox="540 0 90 120"/>
+  <g transform="translate(540 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(15 15) scale(0.93)"/>
+    <use href="#pip" transform="translate(45 30) scale(0.93)"/>
+    <use href="#pip" transform="translate(75 45) scale(0.93)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(29 74) scale(0.93)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(61 74) scale(0.93)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(29 104) scale(0.93)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(61 104) scale(0.93)"/>
+  </g>
+  <view id="tile-8p" viewBox="630 0 90 120"/>
+  <g transform="translate(630 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(28 16.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(62 16.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(28 45.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(62 45.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(28 74.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(62 74.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(28 103.5) scale(0.98)"/>
+    <use href="#pip" transform="translate(62 103.5) scale(0.98)"/>
+  </g>
+  <view id="tile-9p" viewBox="720 0 90 120"/>
+  <g transform="translate(720 0)" fill="url(#ink)">
+    <use href="#pip" transform="translate(15 26) scale(0.98)"/>
+    <use href="#pip" transform="translate(45 26) scale(0.98)"/>
+    <use href="#pip" transform="translate(75 26) scale(0.98)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(15 60) scale(0.98)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(45 60) scale(0.98)"/>
+    <use href="#pip" fill="url(#red)" transform="translate(75 60) scale(0.98)"/>
+    <use href="#pip" transform="translate(15 94) scale(0.98)"/>
+    <use href="#pip" transform="translate(45 94) scale(0.98)"/>
+    <use href="#pip" transform="translate(75 94) scale(0.98)"/>
+  </g>
+  <view id="tile-5pr" viewBox="810 0 90 120"/>
+  <g transform="translate(810 0)" fill="url(#red)">
+    <use href="#pip" transform="translate(21 28) scale(1.1)"/>
+    <use href="#pip" transform="translate(69 28) scale(1.1)"/>
+    <use href="#pip" transform="translate(21 92) scale(1.1)"/>
+    <use href="#pip" transform="translate(69 92) scale(1.1)"/>
+    <use href="#pip" transform="translate(45 60) scale(1.1)"/>
+    <circle cx="7" cy="60" r="5"/>
+  </g>
+  <view id="tile-2s" viewBox="900 0 90 120"/>
+  <g transform="translate(900 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(45 31) scale(1.24)"/>
+    <use href="#stick" transform="translate(45 89) scale(1.24)"/>
+  </g>
+  <view id="tile-3s" viewBox="990 0 90 120"/>
+  <g transform="translate(990 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(45 31) scale(1.18)"/>
+    <use href="#stick" transform="translate(21 89) scale(1.18)"/>
+    <use href="#stick" transform="translate(69 89) scale(1.18)"/>
+  </g>
+  <view id="tile-4s" viewBox="1080 0 90 120"/>
+  <g transform="translate(1080 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(24 32) scale(1.17)"/>
+    <use href="#stick" transform="translate(66 32) scale(1.17)"/>
+    <use href="#stick" transform="translate(24 88) scale(1.17)"/>
+    <use href="#stick" transform="translate(66 88) scale(1.17)"/>
+  </g>
+  <view id="tile-5s" viewBox="1170 0 90 120"/>
+  <g transform="translate(1170 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(18 32) scale(1.01)"/>
+    <use href="#stick" transform="translate(72 32) scale(1.01)"/>
+    <use href="#stick" transform="translate(18 88) scale(1.01)"/>
+    <use href="#stick" transform="translate(72 88) scale(1.01)"/>
+    <use href="#stick" fill="url(#red)" transform="translate(45 60) scale(1.01)"/>
+  </g>
+  <view id="tile-6s" viewBox="1260 0 90 120"/>
+  <g transform="translate(1260 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(15 31) scale(1.22)"/>
+    <use href="#stick" transform="translate(45 31) scale(1.22)"/>
+    <use href="#stick" transform="translate(75 31) scale(1.22)"/>
+    <use href="#stick" transform="translate(15 89) scale(1.22)"/>
+    <use href="#stick" transform="translate(45 89) scale(1.22)"/>
+    <use href="#stick" transform="translate(75 89) scale(1.22)"/>
+  </g>
+  <view id="tile-7s" viewBox="1350 0 90 120"/>
+  <g transform="translate(1350 0)" fill="url(#green)">
+    <use href="#stick" fill="url(#red)" transform="translate(45 20) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(15 60) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(45 60) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(75 60) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(15 100) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(45 100) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(75 100) scale(1.08 0.86)"/>
+  </g>
+  <view id="tile-8s" viewBox="1440 0 90 120"/>
+  <g transform="translate(1440 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(11 34) scale(0.93)"/>
+    <use href="#stick" transform="translate(11 86) scale(0.93)"/>
+    <use href="#stick" transform="translate(79 34) scale(0.93)"/>
+    <use href="#stick" transform="translate(79 86) scale(0.93)"/>
+    <use href="#stick" transform="translate(33 34) rotate(36) scale(0.93)"/>
+    <use href="#stick" transform="translate(57 34) rotate(-36) scale(0.93)"/>
+    <use href="#stick" transform="translate(33 86) rotate(-36) scale(0.93)"/>
+    <use href="#stick" transform="translate(57 86) rotate(36) scale(0.93)"/>
+  </g>
+  <view id="tile-9s" viewBox="1530 0 90 120"/>
+  <g transform="translate(1530 0)" fill="url(#green)">
+    <use href="#stick" transform="translate(15 20) scale(1.08 0.86)"/>
+    <use href="#stick" fill="url(#red)" transform="translate(45 20) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(75 20) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(15 60) scale(1.08 0.86)"/>
+    <use href="#stick" fill="url(#red)" transform="translate(45 60) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(75 60) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(15 100) scale(1.08 0.86)"/>
+    <use href="#stick" fill="url(#red)" transform="translate(45 100) scale(1.08 0.86)"/>
+    <use href="#stick" transform="translate(75 100) scale(1.08 0.86)"/>
+  </g>
+  <view id="tile-5sr" viewBox="1620 0 90 120"/>
+  <g transform="translate(1620 0)" fill="url(#red)">
+    <use href="#stick" transform="translate(18 32) scale(1.01)"/>
+    <use href="#stick" transform="translate(72 32) scale(1.01)"/>
+    <use href="#stick" transform="translate(18 88) scale(1.01)"/>
+    <use href="#stick" transform="translate(72 88) scale(1.01)"/>
+    <use href="#stick" transform="translate(45 60) scale(1.01)"/>
+    <circle cx="7" cy="60" r="5"/>
+  </g>
+</svg>

@@ -38,14 +38,14 @@ from board_utils import (
     aggregate_game_luck,
     compute_kyoku_luck,
     compute_macro_play_bonus,
-    compute_play_score,
-    decision_leverage_weight,
     luck_tag_for,
+    seats_by_rank,
+)
+from prism_scoring import (
+    REPORT_FIELDS, SCORE_VERSION, DecisionStats, grade_decision as _grade_decision,
 )
 from prism_engine import (
     PrismModel,
-    Q_BAD_MIN,
-    Q_BEST_MAX,
     TILE_NAMES_37,
     PlayerView,
     mjai_to_deaka,
@@ -241,9 +241,14 @@ def _convert_majsoul(data: dict) -> dict:
                 if is_liqi:
                     mjai_evs.append({"type": "reach", "actor": s})
                     pending_reach = s
+                # Some exports never set moqie on the dealer's first discard.
+                # Infer it only if no identical pre-draw tile could have been cut.
+                forced_draw = (last_discard_seat is None and s == oya and tile == first_tsumo
+                               and tile not in tehais[oya])
                 if tile in hands[s]:
                     hands[s].remove(tile)
-                mjai_evs.append({"type": "dahai", "actor": s, "pai": tile, "tsumogiri": bool(d.get("moqie"))})
+                mjai_evs.append({"type": "dahai", "actor": s, "pai": tile,
+                                 "tsumogiri": bool(d.get("moqie")) or forced_draw})
                 nd = [ms_to_mjai(x) for x in (d.get("doras") or [])]
                 if len(nd) > len(emitted_doras):
                     for dm in nd[len(emitted_doras):]:
@@ -408,7 +413,7 @@ def _convert_tenhou_xml(raw_bytes: bytes) -> dict:
     final_scores = [25000, 25000, 25000, 25000]
     cur_rd = None
     ridx = 0
-    last_draw = [None, None, None, None]
+    last_draw_id = [None, None, None, None]
 
     for elem in root:
         tag = elem.tag
@@ -449,22 +454,24 @@ def _convert_tenhou_xml(raw_bytes: bytes) -> dict:
                     "tehais": tehais,
                 }],
             }
-            last_draw = [None, None, None, None]
+            last_draw_id = [None, None, None, None]
 
         elif cur_rd is None:
             continue
 
         elif len(tag) >= 2 and tag[0] in "TUVW" and tag[1:].isdigit():
             s = "TUVW".index(tag[0])
-            pai = tile136_to_mjai(int(tag[1:]))
-            last_draw[s] = pai
+            last_draw_id[s] = int(tag[1:])
+            pai = tile136_to_mjai(last_draw_id[s])
             cur_rd["events"].append({"type": "tsumo", "actor": s, "pai": pai})
 
         elif len(tag) >= 2 and tag[0] in "DEFG" and tag[1:].isdigit():
             s = "DEFG".index(tag[0])
-            pai = tile136_to_mjai(int(tag[1:]))
-            tsumogiri = (pai == last_draw[s])
-            last_draw[s] = None
+            # Distinct physical copies can share a face, including non-red fives.
+            tile_id = int(tag[1:])
+            pai = tile136_to_mjai(tile_id)
+            tsumogiri = tile_id == last_draw_id[s]
+            last_draw_id[s] = None
             cur_rd["events"].append({"type": "dahai", "actor": s, "pai": pai, "tsumogiri": tsumogiri})
 
         elif tag == "N":
@@ -855,45 +862,13 @@ def load_paipu_bytes(raw_bytes: bytes) -> dict:
 # =====================================================================
 # 3. Epsilon-Prism v760 Evaluation + Exact 魂天道场 Play Score & Luck Score
 # =====================================================================
-def _grade_decision(res: dict, actual_idx: int, turn: int, kind: str) -> Optional[dict]:
-    """Use one candidate for each declaration/discard pair, as Prism does."""
-    candidates = res["candidates"]
-    if len(candidates) <= 1:
-        return None
-    actual = next((c for c in candidates if c["idx"] == actual_idx), None)
-    if actual is None and 0 <= actual_idx <= 36:
-        plain = mjai_to_deaka(TILE_NAMES_37[actual_idx])
-        actual = next((c for c in candidates if c["idx"] < 37
-                       and mjai_to_deaka(c["mjai"]["pai"]) == plain), None)
-    if actual is None:
-        return None
-    gap = max(0.0, res["best_q"] - actual["q"])
-    weight = decision_leverage_weight(res["q_all"], res["mask"], res["num_legal"])
-    return {
-        "turn": turn,
-        "kind": kind,
-        "actual_idx": actual["idx"],
-        "best_idx": candidates[0]["idx"],
-        "actual_label": actual["label"],
-        "best_label": candidates[0]["label"],
-        "q_loss": round(gap, 3),
-        "weight": round(weight, 3),
-        "is_best": gap <= Q_BEST_MAX,
-        "is_bad": gap >= Q_BAD_MIN,
-    }
-
-
 def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismModel] = None) -> dict:
     if model is None:
         model = PrismModel.get()
     pov = game["pov_seat"] if seat is None else int(seat) % 4
 
     round_reports = []
-    tot_decs = 0
-    tot_best = 0
-    tot_bad = 0
-    tot_q = 0.0
-    tot_w = 0.0
+    total = DecisionStats()
     tot_wins = 0
     tot_deal_ins = 0
     score_curve = []
@@ -909,13 +884,14 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
         positions = []
         moves = []
 
-        def record(actual_idx, kind, event_index):
+        def record(actual_idx, kind, event_index, move=None, markers=()):
             # The bridge reads only the copied event prefix. Keep later draws
             # and decisions out of this seat's evaluation, even in a batch.
             view = copy(state)
             view.events = state.events.copy()
+            view.events.extend(json.dumps(m) for m in markers if m["type"] == "dora")
             positions.append((view, pov, "konten"))
-            moves.append((actual_idx, max(1, turn), kind, event_index))
+            moves.append((actual_idx, max(1, turn), kind, event_index, move))
 
         for idx_e, ev in enumerate(evs):
             et = ev["type"]
@@ -934,9 +910,11 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             elif et == "dahai" and actor == pov:
                 if not state._declaring:
                     record(mjai_to_idx37(ev["pai"]), "dahai", idx_e)
-            elif et == "dahai":
+            elif et in ("dahai", "kakan", "ankan") and actor != pov:
                 state.update_events([ev_json], encode_last=True)
-                if state.cached_mask is not None and int(np.sum(state.cached_mask)) > 1:
+                # Include possible chankan even when the discard-only native
+                # mask is absent. Forced passes are removed by grade_decision.
+                if et != "dahai" or (state.cached_mask is not None and int(np.sum(state.cached_mask)) > 1):
                     react_idx = 45
                     trumped = False
                     # Scan immediate reactions (skipping dora/reach_accepted markers,
@@ -944,6 +922,8 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
                     k = idx_e + 1
                     while k < len(evs) and evs[k]["type"] in ("dora", "reach_accepted"):
                         k += 1
+                    markers = evs[idx_e + 1:k]
+                    nxt = None
                     if k < len(evs):
                         nxt = evs[k]
                         nt = nxt["type"]
@@ -954,7 +934,7 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
                                 k += 1
                             if pov in hora_actors:
                                 react_idx = 43
-                            elif not bool(state.cached_mask[43]):
+                            elif not (state.cached_mask is not None and state.cached_mask[43]):
                                 # Another player Ron'd, trumping pov's chi/pon/kan opportunity
                                 trumped = True
                         elif nxt.get("actor") == pov:
@@ -964,31 +944,37 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
                                 react_idx = 41
                             elif nt == "daiminkan":
                                 react_idx = 42
-                        elif nt in ("pon", "daiminkan") and not bool(state.cached_mask[43]):
+                        elif nt in ("pon", "daiminkan") and not (state.cached_mask is not None and state.cached_mask[43]):
                             # Another player Pon/Daiminkan'd, trumping pov's chi opportunity
                             trumped = True
-                    if react_idx != 43 and not trumped:
-                        record(react_idx, "call", idx_e + 1)
+                    if not trumped:
+                        record(react_idx, "hora" if react_idx == 43 else "call",
+                               idx_e + 1, nxt, markers)
                 continue
             elif et in ("chi", "pon") and actor == pov:
                 turn += 1
             elif et in ("ankan", "kakan") and actor == pov:
-                record(42, "kan", idx_e)
+                record(42, "kan", idx_e, ev)
                 skip_next_tsumo_turn = True
+            elif et == "hora" and actor == pov and ev.get("target") == pov:
+                record(43, "hora", idx_e)
+            elif et == "ryukyoku" and idx_e > 0:
+                # Only nine terminals can be declared immediately after a draw.
+                prev = evs[idx_e - 1]
+                if prev["type"] == "tsumo" and prev.get("actor") == pov and turn == 1:
+                    record(44, "kyushu", idx_e)
             state.update(ev_json)
 
-        for result, (actual, at_turn, kind, event_index) in zip(
+        stats = DecisionStats()
+        for result, (actual, at_turn, kind, event_index, move) in zip(
             model.evaluate_batch(positions), moves, strict=True
         ):
-            decision = _grade_decision(result, actual, at_turn, kind)
+            decision = _grade_decision(result, actual, at_turn, kind, move)
             if decision:
                 decision.update(ev_idx=event_index, round_idx=rd["idx"])
                 decs.append(decision)
-
-        n_dec = len(decs)
-        q_sum = sum(min(d["q_loss"], 2.2) * d.get("weight", 1.0) for d in decs)
-        w_sum = sum(d.get("weight", 1.0) for d in decs)
-        play_sc = compute_play_score(q_sum, w_sum)
+                stats.add(decision)
+                total.add(decision)
         bads = [d for d in decs if d["is_bad"]]
 
         # Unified 5-dimension Process Luck Score v2 (shared with server.py)
@@ -1002,11 +988,6 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             tot_deal_ins += 1
         lk = compute_kyoku_luck(evs, pov, hora_info, rd["deltas"], rd["ura_markers"])
         luck_sc = lk["score"]
-        tot_decs += n_dec
-        tot_best += sum(1 for d in decs if d["is_best"])
-        tot_bad += len(bads)
-        tot_q += q_sum
-        tot_w += w_sum
         score_curve.append(rd["scores_start"][pov])
 
         round_reports.append({
@@ -1014,7 +995,8 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             "label": rd["label"],
             "score_start": rd["scores_start"][pov],
             "delta": delta,
-            "play_score": play_sc,
+            "play_score": stats.score,
+            **stats.report(),
             "luck_score": luck_sc,
             "luck_tag": luck_tag_for(luck_sc),
             "bad_moves": bads,
@@ -1022,7 +1004,7 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
 
     score_curve.append(game["final_scores"][pov])
 
-    order = sorted(range(4), key=lambda s: (-game["final_scores"][s], s))
+    order = seats_by_rank(game["final_scores"])
     pov_rank = order.index(pov) + 1
     standings = [
         {"rank": i + 1, "seat": s, "name": game["players"][s], "score": game["final_scores"][s], "is_pov": (s == pov)}
@@ -1030,27 +1012,24 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
     ]
 
     overall_luck = aggregate_game_luck([r["luck_score"] for r in round_reports])
-    base_play = compute_play_score(tot_q, tot_w)
     macro_bonus, macro_tag = compute_macro_play_bonus(overall_luck, pov_rank, game["final_scores"][pov], tot_deal_ins)
-    overall_play = max(0, min(100, base_play + macro_bonus))
-    match_rate = round(100.0 * tot_best / tot_decs, 1) if tot_decs else 0.0
 
     return {
         "model_tag": model.tag,
+        "score_version": SCORE_VERSION,
         "source": game["source"],
         "room": game["room"],
         "pov_seat": pov,
         "pov_name": game["players"][pov],
         "pov_rank": pov_rank,
         "pov_score": game["final_scores"][pov],
-        "overall_play": overall_play,
+        "overall_play": total.score,
         "macro_bonus": macro_bonus,
         "macro_tag": macro_tag,
         "overall_luck": overall_luck,
         "overall_luck_tag": luck_tag_for(overall_luck),
-        "match_rate": match_rate,
-        "decisions": tot_decs,
-        "bad_moves": tot_bad,
+        **total.report(),
+        "bad_moves": total.bad,
         "wins": tot_wins,
         "deal_ins": tot_deal_ins,
         "standings": standings,
@@ -1077,8 +1056,7 @@ def evaluate_all_seats(raw_or_game, model: Optional[PrismModel] = None) -> dict:
             "macro_tag": rep["macro_tag"],
             "overall_luck": rep["overall_luck"],
             "overall_luck_tag": rep["overall_luck_tag"],
-            "match_rate": rep["match_rate"],
-            "decisions": rep["decisions"],
+            **{key: rep[key] for key in REPORT_FIELDS},
             "bad_moves": rep["bad_moves"],
             "wins": rep["wins"],
             "deal_ins": rep["deal_ins"],
@@ -1087,6 +1065,7 @@ def evaluate_all_seats(raw_or_game, model: Optional[PrismModel] = None) -> dict:
     seats_out.sort(key=lambda x: x["rank"])
     return {
         "model_tag": model.tag,
+        "score_version": SCORE_VERSION,
         "source": game["source"],
         "room": game["room"],
         "pov_seat": game["pov_seat"],
@@ -1108,15 +1087,18 @@ def main() -> int:
 
     game = load_paipu_bytes(args.input.read_bytes())
     report = evaluate_game(game, seat=args.seat)
+    score_str = f"{report['overall_play']:.1f}分" if report["decisions"] else "—"
+    match_str = f"{report['match_rate']}%" if report["decisions"] else "—"
+    mean_str = f"{report['mean_loss']:.6f}" if report["decisions"] else "—"
     mb_str = f" ({report['macro_tag']}{report['macro_bonus']:+d})" if report.get("macro_bonus") else ""
     print(
         f"复盘完成: {report['pov_name']} ({report['pov_rank']}位 {report['pov_score']}点) | "
-        f"操作={report['overall_play']}分{mb_str} | 运气={report['overall_luck']}({report['overall_luck_tag']}) | "
-        f"一致={report['match_rate']}% | 恶手={report['bad_moves']}/{report['decisions']}"
+        f"操作={score_str}{mb_str} | 运气={report['overall_luck']}({report['overall_luck_tag']}) | "
+        f"首选一致={match_str} | 平均损失={mean_str} | 恶手={report['bad_moves']}/{report['decisions']}"
     )
     for r in report["rounds"]:
         dt = f"{r['delta']:+d}" if r["delta"] != 0 else "±0"
-        print(f"  {r['label']:<8} {dt:>7} | 操作 {r['play_score']:>3} | 运气 {r['luck_score']:>2}({r['luck_tag']}) | 恶手 {len(r['bad_moves'])}")
+        print(f"  {r['label']:<8} {dt:>7} | 操作 {r['play_score'] if r['play_score'] is not None else '—'} | 运气 {r['luck_score']:>2}({r['luck_tag']}) | 恶手 {len(r['bad_moves'])}")
     return 0
 
 

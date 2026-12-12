@@ -21,12 +21,8 @@ function clearBotTimer() {
 }
 
 function tileSvgName(pai) {
-  const zMap = { E: "Ton", S: "Nan", W: "Shaa", N: "Pei", P: "Haku", F: "Hatsu", C: "Chun" };
-  if (zMap[pai]) return zMap[pai] + ".svg";
-  const isRed = pai.endsWith("r");
-  const d = deaka(pai);
-  const suitMap = { m: "Man", p: "Pin", s: "Sou" };
-  return isRed ? `${suitMap[d[1]]}${d[0]}-Dora.svg` : `${suitMap[d[1]]}${d[0]}.svg`;
+  // Each of the 34 faces and three red fives has its own view in the sprite.
+  return "riichi.svg#tile-" + pai;
 }
 
 function initSelectors() {
@@ -102,24 +98,43 @@ function tileHtml(pai, size="sm", extraCls="", onClickJs="", skipDoraGlow=false)
 }
 
 const TILE_BACK_KEY = "konten_dojo_tile_back_v1";
+const TABLE_CLOTH_KEY = "konten_dojo_table_cloth_v1";
+
+function setTableCloth(value) {
+  const cloth = ["plain", "indigo"].includes(value) ? value : "sakura";
+  document.body.dataset.cloth = cloth;
+  try { localStorage.setItem(TABLE_CLOTH_KEY, cloth); } catch (_) {}
+  document.querySelectorAll(".cloth-choice").forEach(btn => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.cloth === cloth));
+  });
+}
+
 function setTileBack(color) {
   const valid = ["red", "green", "amber", "blue", "black"];
-  const c = valid.includes(color) ? color : "red";
+  const c = valid.includes(color) ? color : "amber";
   document.body.dataset.tileBack = c;
   try { localStorage.setItem(TILE_BACK_KEY, c); } catch (_) {}
   document.querySelectorAll(".back-dot").forEach(btn => {
     btn.classList.toggle("active", btn.dataset.back === c);
+    btn.setAttribute("aria-pressed", String(btn.dataset.back === c));
   });
 }
 function initTileBack() {
   const dots = [
     ["red", "朱红"], ["green", "翡翠绿"], ["amber", "琥珀黄"], ["blue", "宝蓝"], ["black", "黑金"],
-  ].map(([c, t]) => `<button class="back-dot c-${c}" data-back="${c}" onclick="setTileBack('${c}')" title="${t}"></button>`).join("");
+  ].map(([c, t]) => `<button class="back-dot c-${c}" data-back="${c}" onclick="setTileBack('${c}')" aria-label="${t}牌背" title="${t}"></button>`).join("");
   document.querySelectorAll(".corner-back").forEach(el => {
-    el.innerHTML = `<span class="back-picker-lbl">牌背</span>${dots}`;
+    el.innerHTML = `<button class="cloth-choice" data-cloth="sakura" onclick="setTableCloth('sakura')" title="樱月桌布">樱月</button>
+      <button class="cloth-choice" data-cloth="indigo" onclick="setTableCloth('indigo')" title="蓝绒桌布">蓝绒</button>
+      <button class="cloth-choice" data-cloth="plain" onclick="setTableCloth('plain')" title="素绒桌布">素绒</button>
+      <span class="back-picker-lbl">牌背</span>${dots}`;
   });
-  let saved = "red";
-  try { saved = localStorage.getItem(TILE_BACK_KEY) || "red"; } catch (_) {}
+  let cloth, saved;
+  try {
+    cloth = localStorage.getItem(TABLE_CLOTH_KEY);
+    saved = localStorage.getItem(TILE_BACK_KEY);
+  } catch (_) {}
+  setTableCloth(cloth);
   setTileBack(saved);
 }
 
@@ -207,15 +222,11 @@ function renderSharedTable(prefix, board, shanten, waits, atFuriten, canWin = fa
     return isSide ? `<div class="meld-col">${tilesHtml}</div>` : `<div class="meld-group">${tilesHtml}</div>`;
   };
 
-  // Compute live 1..4 ranks (higher score first; ties broken by seat wind order 东<南<西<北)
-  const windOrd = { "东": 0, "南": 1, "西": 2, "北": 3 };
-  const rankOrder = [0, 1, 2, 3].sort((a, b) => {
-    const ds = (board.scores[b] || 0) - (board.scores[a] || 0);
-    if (ds !== 0) return ds;
-    return (windOrd[board.seat_winds[a]] ?? a) - (windOrd[board.seat_winds[b]] ?? b);
-  });
-  const seatRanks = [1, 1, 1, 1];
-  rankOrder.forEach((seatIdx, rIdx) => { seatRanks[seatIdx] = rIdx + 1; });
+  // Today's dealer is not necessarily the starting East. Old snapshots may lack seat IDs.
+  const seatRanks = Array.isArray(board.seat_ranks) && board.seat_ranks.length === 4
+    && board.seat_ranks.every(r => Number.isInteger(r) && r >= 1 && r <= 4)
+    && new Set(board.seat_ranks).size === 4 ? board.seat_ranks
+    : board.scores.map(score => 1 + board.scores.filter(s => s > score).length);
   const selfScore = Number(board.scores[0] || 0);
 
   for (let s = 0; s < 4; s++) {
@@ -293,47 +304,84 @@ function renderSharedTable(prefix, board, shanten, waits, atFuriten, canWin = fa
   document.getElementById(id("furitenBadge")).innerHTML = atFuriten ? `<span class="furiten-pill">振听</span>` : "";
 }
 
-function scoreToRankMeta(displayScore) {
-  let title = "雀杰以下", color = "#94a3b8", barBg = "#94a3b8";
-  let nextTitle = "雀杰", baseCut = 0, nextCut = 48, isMax = false;
-  if (displayScore >= 94) {
-    title = "魂天·极"; color = "#fde047"; barBg = "linear-gradient(90deg,#eab308,#fde047)"; isMax = true;
-  } else if (displayScore >= 82) {
-    title = "魂天"; color = "#fde047"; barBg = "linear-gradient(90deg,#eab308,#fde047)"; nextTitle = "魂天·极"; baseCut = 82; nextCut = 94;
-  } else if (displayScore >= 70) {
-    title = "雀圣"; color = "#f472b6"; barBg = "linear-gradient(90deg,#ec4899,#f472b6)"; nextTitle = "魂天"; baseCut = 70; nextCut = 82;
-  } else if (displayScore >= 60) {
-    title = "雀豪"; color = "#fb923c"; barBg = "linear-gradient(90deg,#ea580c,#fb923c)"; nextTitle = "雀圣"; baseCut = 60; nextCut = 70;
-  } else if (displayScore >= 48) {
-    title = "雀杰"; color = "#38bdf8"; barBg = "linear-gradient(90deg,#0284c7,#38bdf8)"; nextTitle = "雀豪"; baseCut = 48; nextCut = 60;
-  }
-  const pctInTier = isMax ? 100 : Math.max(4, Math.min(100, Math.round(((displayScore - baseCut) / (nextCut - baseCut)) * 100)));
-  const nextGap = isMax ? 0 : Math.max(1, nextCut - displayScore);
-  return { title, color, barBg, score: displayScore, nextTitle, nextGap, pctInTier, isMax };
-}
-
-// Prism stores action values at 200× their native scale. Keep legacy files on their original scale.
+// The model returns relative action utilities. Only compare actions in the same position.
+const PRISM_SCORE_VERSION = "prism-v2";
 const Q_BEST_MAX = 0.40;
 const Q_BAD_MIN = 1.00;
 const LEGACY_BEST_MAX = 0.10;
-const GAP_HELP = "评价差 = 首选与该动作的原始价值差 × 200。越小越好，横条越长。";
+const GAP_HELP = "评价差 g = 首选与该动作的原始价值差 × 200。按未舍入的差值判定。";
+const PRACTICE_HELP = "操作分 = 100 ÷ (1 + 平均原始损失 ÷ 0.005)。每个有效决策权重相同。一致率只计差为 0 的选择，妙手率含差小于 0.40 的所有选择，恶手率计差至少 1.00 的选择。";
+const PRISM_MODE_NOTE = "Prism 按四麻半庄训练，东风战末局的顺位判断仅供参考。";
 
-function verdictFromQLoss(qLoss, bestMax = Q_BEST_MAX) {
-  // Avoid moving an exact threshold into a different tier after subtracting decimal scores.
-  const rounded = Math.round(qLoss * 1000) / 1000;
-  if (rounded <= bestMax) return "ok";
-  return rounded >= Q_BAD_MIN ? "bad" : "mid";
+function practiceScore(meanLoss) {
+  if (!Number.isFinite(meanLoss)) return null;
+  const meanGap = meanLoss * 200;
+  return Math.round(1000 / (1 + meanGap / Q_BAD_MIN)) / 10;
 }
 
-// Both panels show a distance from the top action. Only simulation statistics use percentages.
+function formatPracticeScore(value) {
+  return Number.isFinite(value) ? value.toFixed(1) : "—";
+}
+
+function formatPracticeRate(value) {
+  return Number.isFinite(value) ? value.toFixed(1) + "%" : "—";
+}
+
+function formatMeanLoss(value) {
+  return Number.isFinite(value) ? value.toFixed(5) : "—";
+}
+
+function verdictFromQLoss(qLoss, bestMax = Q_BEST_MAX) {
+  // Earlier non-Prism files used an inclusive boundary. Round only for display.
+  if (bestMax === LEGACY_BEST_MAX ? qLoss <= bestMax : qLoss < bestMax) return "ok";
+  return qLoss >= Q_BAD_MIN ? "bad" : "mid";
+}
+
+function candidateGrade(gap, first = false, legacy = false) {
+  if (!Number.isFinite(gap) || gap < 0) return { label: "暂无评价", kind: "unknown" };
+  const kind = verdictFromQLoss(gap, legacy ? LEGACY_BEST_MAX : Q_BEST_MAX);
+  const label = gap === 0 ? (first ? (legacy ? "存档首选" : "AI首选") : "同值首选")
+    : kind === "ok" ? "近似首选" : kind === "mid" ? "可改进" : "明显失误";
+  return { label, kind };
+}
+
 function actionGap(bestQ, q, legacy = false) {
-  const gap = Math.max(0, Number(bestQ) - Number(q));
-  if (!Number.isFinite(gap)) return { text: "—", width: 0, tip: "暂无评价" };
+  const gap = Number.isFinite(bestQ) && Number.isFinite(q) ? bestQ - q : NaN;
+  if (!Number.isFinite(gap) || gap < 0) return { text: "—", width: 0, tip: "暂无评价" };
+  const rounded = gap.toFixed(2);
+  // Do not display an exact match or a higher grade boundary after formatting.
+  const boundary = [legacy ? LEGACY_BEST_MAX : Q_BEST_MAX, Q_BAD_MIN].find(n => Number(rounded) === n);
+  const prefix = gap > 0 && Number(rounded) === 0 ? "< 0.01"
+    : boundary && gap !== boundary ? (gap < boundary ? "< " : "> ") + rounded : rounded;
   return {
-    text: `差 ${gap.toFixed(2)}`,
-    width: 100 * Math.max(0, 1 - gap / 2.2),
-    tip: legacy ? "与存档首选的评价差，沿用存档评分尺度。" : GAP_HELP,
+    text: "差 " + prefix,
+    width: legacy ? 100 * Math.max(0, 1 - gap / 2.2) : 100 / (1 + gap),
+    tip: legacy ? "与存档首选的评价差，沿用存档评分尺度。"
+      : GAP_HELP + " 本手原始损失 " + formatMeanLoss(gap / 200) + "。"
   };
+}
+
+function candidateRating(bestQ, q, legacy = false) {
+  const gap = actionGap(bestQ, q, legacy);
+  if (legacy || gap.text === "—") return gap;
+  return {
+    text: formatPracticeScore(gap.width) + " / 100",
+    width: gap.width,
+    tip: "道场单手分 = 100 ÷ (1 + 评价差)，不代表胜率。本手评价" + gap.text + "。" + gap.tip,
+  };
+}
+
+// Use one denominator for the whole displayed group, including any extra choice.
+// The display temperatures follow prism_engine.py and the original Mortal-S42.
+function candidateWeights(list, legacy = false) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const qs = Array.from(list, item => item?.q);
+  if (!qs.every(Number.isFinite)) return qs.map(() => null);
+  const best = Math.max(...qs);
+  const temperature = legacy ? 0.85 : 0.40;
+  const weights = qs.map(q => Math.exp((q - best) / temperature));
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return weights.map(weight => 100 * weight / total);
 }
 
 function deakaPai(pai) {
@@ -373,92 +421,48 @@ function renderRecentPipsPill(pillId, recent10, buildTitle) {
   pillEl.innerHTML = `<span class="pz-pips">${pipsHtml}</span><span class="pz-sb-chev">▾</span>`;
 }
 
-function renderRankCardHtml({
-  heroTitle,
-  count, minUnlock, unit, score, metaLeftUnlocked, metaLeftLocked, showReset,
-  hitCount, hitTotal,
-  badCount, badTotal,
-  rightRowsHtml,
-  recent10, formLbl, hideForm = false,
+function renderPracticeCardHtml({
+  heroTitle, count, unit, score, hitCount, goodCount, badCount, meanLoss,
+  rightRowsHtml, showReset = false, note = "",
 }) {
-  const unlocked = count >= minUnlock && score !== null && score !== undefined;
+  const rate = value => formatPracticeRate(count && Number.isFinite(value) ? 100 * value / count : null);
+  const progress = Number.isFinite(score) ? Math.min(100, Math.max(0, score)) : 0;
   const resetBtn = showReset
-    ? `<button class="pz-reset-btn" onclick="resetPuzzleStats()" title="清空本地保存的战绩与段位记录">重置</button>`
+    ? `<button class="pz-reset-btn" onclick="resetPuzzleStats()" title="只重置当前算法的何切练习记录">重置</button>`
     : "";
-  let heroHtml = "";
-  if (unlocked) {
-    const rk = scoreToRankMeta(score);
-    const heroCls = rk.title.startsWith("魂天") ? "rank-hero konten" : "rank-hero";
-    const metaRight = rk.isMax ? "已达巅峰" : `距${rk.nextTitle} +${rk.nextGap}`;
-    heroHtml = `<div class="${heroCls}">
-      <div class="rank-hero-top"><span>${heroTitle}</span><span class="rank-score-pill">评分 ${rk.score}</span></div>
-      <div class="rank-hero-mid">
-        <div class="rank-title-lg" style="color:${rk.color};">${rk.title}</div>
-        ${resetBtn}
-      </div>
-      <div class="rank-prog-wrap">
-        <div class="rank-prog-bg"><div class="rank-prog-fill" style="width:${rk.pctInTier}%;background:${rk.barBg};"></div></div>
-        <div class="rank-prog-meta"><span>${metaLeftUnlocked}</span><span>${metaRight}</span></div>
-      </div>
+  const kpi = (label, n, color) => `
+    <div class="mini-kpi">
+      <span class="mini-kpi-lbl">${label}</span>
+      <span class="mini-kpi-val"><b style="color:${color};">${rate(n)}</b><small>${n}/${count}</small></span>
     </div>`;
-  } else {
-    const pctLock = Math.round((count / minUnlock) * 100);
-    heroHtml = `<div class="rank-hero locked">
-      <div class="rank-hero-top"><span>${heroTitle}</span><span>待解锁</span></div>
-      <div class="rank-hero-mid">
-        <div class="rank-title-lg" style="color:#cbd5e1;">${count} / ${minUnlock} <span style="font-size:11.5px;font-weight:600;color:#8fb8aa;">${unit}</span></div>
-        ${resetBtn}
-      </div>
-      <div class="rank-prog-wrap">
-        <div class="rank-prog-bg"><div class="rank-prog-fill" style="width:${pctLock}%;background:#38bdf8;"></div></div>
-        <div class="rank-prog-meta"><span>${metaLeftLocked}</span><span>还差 ${minUnlock - count} ${unit}</span></div>
-      </div>
-    </div>`;
-  }
-
-  const hitPct = hitTotal ? Math.round(100 * hitCount / hitTotal) + "%" : "—";
-  const badPctNum = badTotal ? Math.round(100 * badCount / badTotal) : null;
-  const badPct = badPctNum !== null ? badPctNum + "%" : "—";
-  const badColor = badPctNum === null ? "#94a3b8" : (badPctNum <= 10 ? "#4ade80" : (badPctNum <= 20 ? "#fbbf24" : "#f87171"));
-
-  let segsHtml = "", r10Ok = 0;
-  for (let i = 0; i < 10; i++) {
-    if (i < recent10.length) {
-      const v = recent10[i];
-      if (v === "ok") r10Ok++;
-      const tip = v === "ok" ? "妙手" : (v === "mid" ? "本手" : "恶手");
-      segsHtml += `<i class="f-seg ${v}" title="${formLbl}第 ${i + 1} ${unit}：${tip}"></i>`;
-    } else {
-      segsHtml += `<i class="f-seg"></i>`;
-    }
-  }
-  const r10Stat = recent10.length ? `${r10Ok}/${recent10.length}` : "—";
-
   return `
     <div class="rank-hero-row">
-      ${heroHtml}
-      <div class="rank-side-col">
-        <div class="mini-kpi">
-          <span class="mini-kpi-lbl">妙手率</span>
-          <span class="mini-kpi-val"><b style="color:#38bdf8;">${hitPct}</b><small>${hitCount}/${hitTotal}</small></span>
+      <div class="rank-hero" title="${PRACTICE_HELP}">
+        <div class="rank-hero-top"><span>${heroTitle}</span><span class="rank-score-pill">${count} ${unit}</span></div>
+        <div class="rank-hero-mid">
+          <div class="rank-title-lg" style="color:#fde68a;">${formatPracticeScore(score)}</div>
+          ${resetBtn}
         </div>
-        <div class="mini-kpi">
-          <span class="mini-kpi-lbl">恶手率</span>
-          <span class="mini-kpi-val"><b style="color:${badColor};">${badPct}</b><small>${badCount}/${badTotal}</small></span>
+        <div class="rank-prog-wrap">
+          <div class="rank-prog-bg"><div class="rank-prog-fill" style="width:${progress}%;background:#f5c542;"></div></div>
+          <div class="rank-prog-meta"><span>妙手率</span><span>${rate(goodCount)}</span></div>
+          <div class="rank-prog-meta" title="未乘 200 的平均原始价值差"><span>平均损失</span><span>${formatMeanLoss(meanLoss)}</span></div>
         </div>
+      </div>
+      <div class="rank-side-col" title="${PRACTICE_HELP}">
+        ${kpi("一致率", hitCount, "#7dd3fc")}
+        ${kpi("恶手率", badCount, "#fca5a5")}
       </div>
       <div class="stage-col">${rightRowsHtml}</div>
     </div>
-    <div class="rank-note" title="${GAP_HELP}">Prism 练习评级 · 评价差 ≤ ${Q_BEST_MAX.toFixed(2)} 为妙手，≥ ${Q_BAD_MIN.toFixed(2)} 为恶手</div>
-    ${hideForm ? "" : `<div class="form-strip">
-      <span class="form-lbl">${formLbl}</span>
-      <span class="form-bars">${segsHtml}</span>
-      <span class="form-stat">${r10Stat}</span>
-    </div>`}`;
+    <div class="rank-note" title="${GAP_HELP} ${PRACTICE_HELP}">
+      操作分 = 100 ÷ (1 + 平均原始损失 ÷ 0.005)。<br>
+      差为 0 计一致，低于 0.40 为妙手，达到 1.00 为恶手。<br>
+      ${note || PRISM_MODE_NOTE}
+    </div>`;
 }
 
-
-/* ===== Shared 1180x840 Fixed-Canvas Table Stage Builder & Uniform Scaler ===== */
+/* ===== Shared 1180x880 Fixed-Canvas Table Stage Builder & Uniform Scaler ===== */
 const TABLE_STAGE_W = 1180;
 const TABLE_STAGE_H = 880;
 
@@ -475,7 +479,7 @@ function mountTableStage(wrapId, prefix = "") {
   wrap.innerHTML = `
     <div class="table-stage">
       <div class="corner-dora" id="${id("doraBox")}" title="宝牌指示牌（共5枚槽位）"></div>
-      <div class="corner-back" title="切换牌背颜色（红 / 绿 / 黄 / 蓝 / 黑）"></div>
+      <div class="corner-back" role="group" aria-label="桌布和牌背"></div>
 
       <div class="opp-top-wrap">
         <div class="opp-top-center">

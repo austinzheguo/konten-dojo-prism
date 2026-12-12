@@ -6,7 +6,6 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import numpy as np
 import riichienv
 
 from board_utils import (
@@ -23,13 +22,13 @@ from intent_analyzer import analyze_puzzle_options, compute_discard_ukeire, coun
 from prism_engine import (
     DISP_TEMP,
     PrismModel,
-    Q_BEST_MAX,
-    TILE_CN,
+    is_near_best,
     PlayerView,
     match_idx_to_legal,
     mjai_to_deaka,
     tile136_to_mjai,
 )
+from prism_scoring import SCORE_VERSION
 
 
 class PuzzleBank:
@@ -72,8 +71,9 @@ class PuzzleBank:
         self._prefetch_depth = self.model.hw_profile["prefetch_depth"]
         self._batch_rounds = self.model.hw_profile["batch_rounds"]
         self._worker_cv = threading.Condition()
-        self._worker_started = False
-        self._active_gen = 0
+        self._worker: Optional[threading.Thread] = None
+        self._stopping = False
+        self._running_job: Optional[dict] = None
         self._pause_bg = 0
         self._pending_jobs: List[dict] = []
         self._prefetch_target: Optional[Tuple[str, int]] = ("all", 4)
@@ -84,11 +84,21 @@ class PuzzleBank:
         self._job_meta_order: List[str] = []
 
     def start_worker(self):
-        if self._worker_started:
-            return
-        self._worker_started = True
-        t = threading.Thread(target=self._worker_loop, name="puzzle-intent-worker", daemon=True)
-        t.start()
+        with self._worker_cv:
+            if self._worker is not None or self._stopping:
+                return
+            self._worker = threading.Thread(target=self._worker_loop, name="puzzle-intent-worker", daemon=True)
+            self._worker.start()
+
+    def shutdown(self):
+        """Finish the current inference call before closing the model process."""
+        with self._worker_cv:
+            self._stopping = True
+            self._prefetch_target = None
+            self._cancel_jobs_locked()
+            self._worker_cv.notify_all()
+        if self._worker is not None:
+            self._worker.join(timeout=10)
 
     def _store_analysis(
         self,
@@ -125,6 +135,29 @@ class PuzzleBank:
                 return {"status": "not_found", "data": None, "progress": None}
             return {"status": rec["status"], "data": rec["data"], "progress": rec.get("progress")}
 
+    def _cancel_jobs_locked(self, analysis_id: Optional[str] = None):
+        """Called under _worker_cv. Even a queued prewarm has a polling browser."""
+        jobs = list(self._pending_jobs)
+        if self._running_job is not None:
+            jobs.append(self._running_job)
+        for job in jobs:
+            pid = job["puzzle_id"]
+            if analysis_id is not None and (not pid.startswith("deep_") or pid != analysis_id):
+                continue
+            if not job.get("cancelled"):
+                job["cancelled"] = True
+                self._store_analysis(pid, "cancelled")
+        self._pending_jobs = [j for j in self._pending_jobs if not j.get("cancelled")]
+
+    def _publish_job(self, job, status, data=None, progress=None):
+        # A partial callback can race a switch to the next puzzle. Never
+        # overwrite a terminal cancellation with a late partial or result.
+        with self._worker_cv:
+            if not job.get("cancelled"):
+                self._store_analysis(job["puzzle_id"], status, data, progress)
+            if status != "partial" and self._running_job is job:
+                self._running_job = None
+
     def _run_analysis(
         self,
         job_meta: dict,
@@ -145,6 +178,7 @@ class PuzzleBank:
             cancel_check=cancel_check,
             on_partial=partial_wrap,
             force_all_options=bool(job_meta.get("force_all_options", False)),
+            perspective=job_meta.get("perspective", "public"),
         )
         if res is None:
             return None
@@ -177,10 +211,13 @@ class PuzzleBank:
                         or len(self._next_ready.get(self._prefetch_target, [])) >= self._prefetch_depth
                     )
                 ):
+                    if self._stopping:
+                        return
                     self._worker_cv.wait(timeout=3.0)
 
                 if self._pending_jobs and self._pause_bg == 0:
                     job = self._pending_jobs.pop(0)
+                    self._running_job = job
                 elif (
                     self._pause_bg == 0
                     and self._prefetch_target is not None
@@ -190,21 +227,21 @@ class PuzzleBank:
 
             if job is not None:
                 pid = job["puzzle_id"]
-                job_gen = job.get("gen")
-                cancel_fn = (lambda g=job_gen: self._active_gen != g) if job_gen is not None else None
+                cancel_fn = lambda j=job: bool(j.get("cancelled"))
                 t0 = time.time()
                 try:
-                    on_part = lambda p_res, d_n, t_n, _pid=pid: self._store_analysis(_pid, "partial", p_res, progress=(d_n, t_n))
+                    on_part = lambda p_res, d_n, t_n, j=job: self._publish_job(j, "partial", p_res, (d_n, t_n))
                     str_res = self._run_analysis(job, cancel_check=cancel_fn, on_partial=on_part)
-                    if str_res is None:
+                    if str_res is None or cancel_fn():
+                        self._publish_job(job, "cancelled")
                         print(f"[Prism 推演] 已切题，即时中止旧题 {pid} ({time.time() - t0:.2f}s)", flush=True)
                     else:
-                        self._store_analysis(pid, "ready", str_res)
+                        self._publish_job(job, "ready", str_res)
                         n_r = job.get("n_rollouts", 40)
                         print(f"[Prism 推演] 当前题 {pid} 完成 ({time.time() - t0:.2f}s, {n_r}盘/项)", flush=True)
                 except Exception as exc:
                     print(f"[Prism 推演] 当前题 {pid} 失败: {exc}", flush=True)
-                    self._store_analysis(pid, "error", {"error": str(exc)})
+                    self._publish_job(job, "error", {"error": str(exc)})
                 continue
 
             if prefetch_key is not None:
@@ -274,15 +311,17 @@ class PuzzleBank:
         mtypes = {c["mjai"].get("type") for c in all_cands}
         is_call = bool(mtypes & {"chi", "pon", "daiminkan"}) and ("none" in mtypes)
         is_riichi = "reach" in mtypes
-        any_opp_r = any(bool(env.riichi_declared[s]) for s in range(4) if s != p)
-        any_opp_2m = any(len(board["melds"][i]) >= 2 for i in range(1, 4))
-        any_opp_pressure = any_opp_r or any_opp_2m
-
-        # 无现避铳 (Scheme B): opponent is in Riichi or >=2-meld tenpai, self is non-tenpai,
-        # holds 0 common genbutsu against threat opponent(s), and holds >=1 real non-furiten Ron tile.
+        # A defense label must not disclose that an opponent is actually in
+        # tenpai or that a particular hand contains a tile they can ron.
+        threat_opps = [
+            s for s in range(4) if s != p and (
+                env.riichi_declared[s] or sum(m["type"] != "ankan" for m in board["melds"][(s - p) % 4]) >= 2
+            )
+        ]
         is_defense = False
         if (
-            any_opp_pressure
+            threat_opps
+            and "dahai" in mtypes
             and not is_call
             and not is_riichi
             and not bool(env.riichi_declared[p])
@@ -290,23 +329,12 @@ class PuzzleBank:
             and kyoku_slice
             and int(riichienv.calculate_shanten(list(env.hands[p]))) >= 1
         ):
-            threat_opps = []
-            for o in range(4):
-                if o == p:
-                    continue
-                if bool(env.riichi_declared[o]):
-                    threat_opps.append(o)
-                elif len(env.melds[o]) >= 2 and len(env.hands[o]) % 3 == 1:
-                    if int(riichienv.calculate_shanten(list(env.hands[o]))) == 0:
-                        threat_opps.append(o)
-            if threat_opps:
-                my_hand_norm = {mjai_to_deaka(tile136_to_mjai(t)) for t in env.hands[p]}
-                common_safe = set.intersection(*(cls._opp_genbutsu_set(kyoku_slice, o) for o in threat_opps))
-                if not (my_hand_norm & common_safe) and compute_ron_tiles(env, p):
-                    is_defense = True
+            my_hand_norm = {mjai_to_deaka(tile136_to_mjai(t)) for t in env.hands[p]}
+            common_safe = set.intersection(*(cls._opp_genbutsu_set(kyoku_slice, o) for o in threat_opps))
+            is_defense = not (my_hand_norm & common_safe)
 
         is_all_last = int(env.round_wind) == 1 and int(env.kyoku_idx) == 3
-        is_eff = not is_call and not is_riichi and not any_opp_pressure
+        is_eff = "dahai" in mtypes and not is_call and not is_riichi and not threat_opps
 
         tags: List[str] = ["all"]
         if is_call:
@@ -328,8 +356,10 @@ class PuzzleBank:
             primary = "defense"
         elif is_all_last:
             primary = "all_last"
-        else:
+        elif is_eff:
             primary = "efficiency"
+        else:
+            primary = "all"
         return primary, tags
 
     @staticmethod
@@ -360,18 +390,6 @@ class PuzzleBank:
             return False
         dq03 = q0 - float(qs[3])
         return float(sum(ps[:4])) >= 72.0 and 0.15 <= dq01 <= 0.90 and 0.60 <= dq03 <= 3.00
-
-    @classmethod
-    def _matches_any_window_np(cls, q_row: np.ndarray, prob_row: np.ndarray, mask_row: np.ndarray) -> bool:
-        """Fast numeric pre-filter avoiding candidate dict construction on ~95% non-matching turns."""
-        valid = np.flatnonzero(mask_row)
-        if len(valid) < 2:
-            return False
-        qs = q_row[valid]
-        order = np.argsort(-qs)[:4]
-        top_qs = qs[order]
-        top_ps = prob_row[valid[order]] * 100.0
-        return any(cls._matches_q_window(top_qs, top_ps, k, allow_small=True) for k in (2, 4))
 
     @classmethod
     def _matches_window(cls, all_cands: List[dict], num_choices: int, scenario: str = "all") -> bool:
@@ -538,21 +556,23 @@ class PuzzleBank:
                     batch_refs.append((ri, p, obs, legal))
 
             if batch_items:
-                # Fast-forward early turns (< MIN_COLLECT_TURN) without candidate filtering or cloning.
+                # Early turns only advance the board.
                 any_past_early = any(
                     len(active[ri]["env"].discards[p]) + 1 >= self.MIN_COLLECT_TURN
                     for ri, p, _, _ in batch_refs
                 )
-                batch_res = self.model.evaluate_batch(
-                    batch_items,
-                    cand_filter=(self._matches_any_window_np if any_past_early else None),
-                )
+                # Prism already constructs concrete candidates. Filtering 46 slots here
+                # would aggregate distinct riichi discards and change the Q window.
+                batch_res = self.model.evaluate_batch(batch_items)
                 for (ri, p, obs, legal), res in zip(batch_refs, batch_res):
                     r = active[ri]
                     step_actions[ri][p] = match_idx_to_legal(
                         legal, res["chosen_idx"], res["kan_tile_idx"], obs=obs, state=r["states"][p], actor=p
                     )
-                    if not any_past_early:
+                    # The post-declaration discard belongs to the preceding choice.
+                    # Don't serve forced wins as randomly generated puzzles.
+                    if (not any_past_early or r["states"][p]._declaring
+                            or res["greedy_idx"] == 43):
                         continue
                     turn = max(1, int(r["states"][p].at_turn))
                     if turn < self.MIN_COLLECT_TURN or turn > 15:
@@ -640,36 +660,80 @@ class PuzzleBank:
         return self.pool[stage].pop(cands[0][2])
 
     @staticmethod
+    def _puzzle_candidates(candidates: List[dict]) -> List[dict]:
+        """Keep engine slots intact. Give concrete variants distinct puzzle/rollout keys."""
+        options = []
+        seen = set()
+        reserved = {c["idx"] for c in candidates}
+        next_key = 200  # Above all action slots and concrete riichi discards.
+        for c in sorted(candidates, key=lambda c: -c["q"]):
+            key = c["idx"]
+            if key in seen:
+                while next_key in reserved:
+                    next_key += 1
+                key = next_key
+                next_key += 1
+            seen.add(key)
+            options.append(dict(c, option_key=key))
+        return options
+
+    @staticmethod
     def _find_matching_candidate(
         all_cands: List[dict],
         must_include_idx: Optional[int] = None,
         must_include_label: Optional[str] = None,
     ) -> Optional[dict]:
-        """Find the player's actual move in all_cands by action_idx or label fallback."""
-        if must_include_idx is not None:
-            try:
-                target_idx = int(must_include_idx)
-                hit = next((c for c in all_cands if int(c["idx"]) == target_idx), None)
-                if hit is not None:
-                    return hit
-            except (TypeError, ValueError):
-                pass
-        if must_include_label:
-            raw = str(must_include_label).strip()
-            hit = next((c for c in all_cands if str(c.get("label", "")).strip() == raw), None)
-            if hit is not None:
-                return hit
-            # Strip trailing parentheticals or common prefixes ("打 "/"切 ") for fuzzy match
-            norm = raw.split("(")[0].strip()
-            for pfx in ("打 ", "切 ", "打", "切"):
-                if norm.startswith(pfx) and len(norm) > len(pfx):
-                    norm = norm[len(pfx):].strip()
-                    break
-            for c in all_cands:
-                cl = str(c.get("label", "")).split("(")[0].strip()
-                if cl == norm or cl.endswith(norm) or norm.endswith(cl):
-                    return c
-        return None
+        """Prefer the exact action ID. Never conflate a discard with a riichi discard."""
+        label = str(must_include_label or "").strip()
+        try:
+            target = int(must_include_idx) if must_include_idx is not None else None
+        except (TypeError, ValueError):
+            target = None
+        if target is not None:
+            same_slot = [c for c in all_cands if c["idx"] == target]
+            if len(same_slot) == 1:
+                return same_slot[0]
+            if same_slot:
+                all_cands = same_slot
+            elif target != 37:
+                return None
+        if target == 37 or label == "立直":
+            # Legacy archives used one action slot for every riichi discard.
+            all_cands = [c for c in all_cands if c["mjai"]["type"] == "reach"]
+            if label in ("", "立直"):
+                return all_cands[0] if len(all_cands) == 1 else None
+        if not label:
+            return None
+
+        def normalize(value):
+            return value.split("(")[0].strip().removeprefix("打").removeprefix("切").strip()
+
+        exact = [c for c in all_cands if c.get("label", "").strip() == label]
+        if exact:
+            return exact[0] if len(exact) == 1 else None
+        matches = [c for c in all_cands if normalize(c.get("label", "")) == normalize(label)]
+        return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _rollout_option(c: dict, max_q: float) -> dict:
+        """Build the same concrete action from a live puzzle or a replay."""
+        m = c["mjai"]
+        kind = m["type"]
+        pai = m.get("pai") if kind in ("dahai", "reach", "pon", "chi", "daiminkan", "kakan") else (
+            (m.get("consumed") or [None])[0] if kind == "ankan" else None
+        )
+        return {
+            "action_idx": c["option_key"],
+            "option_key": c["option_key"],
+            "action_slot": c["idx"],
+            "label": c["label"],
+            "mjai_type": kind,
+            "pai": pai,
+            "consumed": m.get("consumed", []),
+            "tsumogiri": m.get("tsumogiri", False),
+            "q": c["q"],
+            "q_diff": max_q - c["q"],
+        }
 
     def _finalize_puzzle_obj(
         self,
@@ -690,6 +754,7 @@ class PuzzleBank:
         must_include_idx: Optional[int] = None,
         must_include_label: Optional[str] = None,
     ) -> Tuple[dict, dict]:
+        all_cands = self._puzzle_candidates(all_cands)
         is_free = (num_choices == 0)
         top_k = 4 if is_free else num_choices
         cands = all_cands[: max(2, min(len(all_cands), top_k))]
@@ -698,61 +763,63 @@ class PuzzleBank:
             # (立直·切 X / 暗杠 / 加杠 / 自摸) outside the 4 discard slots (up to 6 total options)
             has_discard = any(c["mjai"].get("type") == "dahai" for c in all_cands)
             if has_discard:
-                chosen_idxs = {c["idx"] for c in cands}
+                chosen_idxs = {c["option_key"] for c in cands}
                 extra_special: List[dict] = []
                 # Up to 2 best missing Riichi discards + any missing ankan/kakan/hora
                 reach_added = 0
                 for c in all_cands:
-                    if c["idx"] in chosen_idxs:
+                    if c["option_key"] in chosen_idxs:
                         continue
                     mt = c["mjai"].get("type")
                     if mt == "reach":
                         if reach_added < 2:
                             extra_special.append(c)
-                            chosen_idxs.add(c["idx"])
+                            chosen_idxs.add(c["option_key"])
                             reach_added += 1
                     elif mt in ("ankan", "kakan", "hora"):
                         extra_special.append(c)
-                        chosen_idxs.add(c["idx"])
+                        chosen_idxs.add(c["option_key"])
                     if len(cands) + len(extra_special) >= 6:
                         break
                 if extra_special:
                     cands = cands + extra_special
-        elif stage == "riichi" and not any(c["mjai"].get("type") == "reach" for c in cands):
-            best_reach = next((c for c in all_cands if c["mjai"].get("type") == "reach"), None)
-            if best_reach is not None and len(cands) >= 2:
-                cands = cands[:-1] + [best_reach]
+
+        # Two strong calls (or two strong riichi discards) must not hide
+        # the pass / non-riichi alternative in a specialized question.
+        if stage in ("call", "riichi"):
+            groups = ({"none"}, {"chi", "pon", "daiminkan"}) if stage == "call" else ({"reach"}, {"dahai"})
+            for group in groups:
+                if any(c["mjai"]["type"] in group for c in cands):
+                    continue
+                alternative = next((c for c in all_cands if c["mjai"]["type"] in group), None)
+                if alternative is not None:
+                    if top_k == 2:
+                        cands[-1] = alternative
+                    else:
+                        cands.append(alternative)
 
         actual_cand = self._find_matching_candidate(all_cands, must_include_idx, must_include_label)
-        actual_idx = actual_cand["idx"] if actual_cand is not None else None
-        if actual_cand is not None and actual_cand["idx"] not in {c["idx"] for c in cands}:
+        actual_idx = actual_cand["option_key"] if actual_cand is not None else None
+        if actual_cand is not None and actual_cand["option_key"] not in {c["option_key"] for c in cands}:
             cands = cands + [actual_cand]
+        # Extra specials and the player's actual choice may interleave in score.
+        cands.sort(key=lambda c: -c["q"])
         rel_probs = self._calc_rel_probs(cands)
-        max_q = max(c["q"] for c in all_cands)
+        max_q = all_cands[0]["q"]
         n_rollouts = self._rollouts_for_choices(num_choices)
         vis_counts = count_visible_tiles(board)
 
         def _build_opt(c: dict, rank_idx: int, rel_p: float) -> dict:
-            m = c["mjai"]
-            mtype = m.get("type")
-            pai = m.get("pai") if mtype in ("dahai", "reach", "pon", "chi", "daiminkan", "kakan") else (
-                m.get("consumed", [None])[0] if mtype == "ankan" else None
-            )
-            uke = compute_discard_ukeire(board, pai, visible=vis_counts) if (mtype in ("dahai", "reach") and pai) else {}
+            opt = self._rollout_option(c, max_q)
+            if opt["mjai_type"] in ("dahai", "reach") and opt["pai"]:
+                opt.update(compute_discard_ukeire(board, opt["pai"], visible=vis_counts))
             return {
+                **opt,
                 "rank": rank_idx + 1,
-                "action_idx": c["idx"],
-                "label": c["label"],
-                "mjai_type": mtype,
-                "pai": pai,
-                "consumed": m.get("consumed", []),
-                "q": c["q"],
                 "rel_prob": rel_p,
                 "raw_prob": c["prob"],
-                "q_diff": round(c["q"] - max_q, 2),
-                "is_best": (max_q - c["q"]) <= Q_BEST_MAX,
-                "is_actual": (actual_idx is not None and c["idx"] == actual_idx),
-                **uke,
+                "is_best": is_near_best(opt["q_diff"]),
+                "is_actual": (actual_idx is not None and c["option_key"] == actual_idx),
             }
 
         ranked = [_build_opt(c, idx_r, rp) for idx_r, (c, rp) in enumerate(zip(cands, rel_probs))]
@@ -799,6 +866,7 @@ class PuzzleBank:
             "ranked": ranked,
             "all_legal": all_legal,
             "model_tag": self.model.tag,
+            "score_version": SCORE_VERSION,
             "analysis_status": "computing",
             "analysis": None,
         }
@@ -809,6 +877,10 @@ class PuzzleBank:
             "pov_seat": pov_seat,
             "board": board,
             "ranked": ranked,
+            "all_legal": all_legal,
+            # Include the real move even when its estimated loss is large.
+            # Imported mistakes need the same number of trials for all choices.
+            "force_all_options": imported,
             "n_rollouts": n_rollouts,
         }
         self._store_job_meta(puzzle_id, job_meta)
@@ -850,7 +922,9 @@ class PuzzleBank:
 
         if picked is None:
             with self.lock:
-                pool_list = self.pool[stage] or self.pool["all"]
+                # Relax the preferred score window only within this scenario.
+                # Borrowing an unrelated puzzle would corrupt practice stats.
+                pool_list = self.pool[stage]
                 if pool_list:
                     eff_k = 4 if num_choices == 0 else num_choices
                     def _score_fallback(item):
@@ -864,7 +938,7 @@ class PuzzleBank:
                     picked = pool_list.pop(best_i)
 
         if picked is None:
-            raise RuntimeError("未能生成足够有效选项的题目，请重试")
+            raise RuntimeError(f"「{self.SCENARIO_CN[stage]}」暂未找到合适题目，请重试或切换场景")
 
         display_stage = picked["stage"] if stage == "all" else stage
         return self._finalize_puzzle_obj(
@@ -889,18 +963,13 @@ class PuzzleBank:
         prefetch_key: Optional[Tuple[str, int]] = None,
         background: bool = False,
     ) -> dict:
-        self._store_analysis(pz_obj["puzzle_id"], "computing", None)
         with self._worker_cv:
-            if background:
-                job_meta["gen"] = self._active_gen
-                self._pending_jobs.append(job_meta)
-            else:
-                if prefetch_key is None:
-                    self._active_gen += 1
-                else:
+            if not background:
+                self._cancel_jobs_locked()
+                if prefetch_key is not None:
                     self._prefetch_target = prefetch_key
-                job_meta["gen"] = self._active_gen
-                self._pending_jobs = [job_meta]
+            self._store_analysis(pz_obj["puzzle_id"], "computing")
+            self._pending_jobs.append(dict(job_meta))
             self._worker_cv.notify()
         return pz_obj
 
@@ -966,13 +1035,53 @@ class PuzzleBank:
         )
         return self._enqueue_analysis(pz_obj, job_meta, background=background)
 
-    def cancel_active_analysis(self) -> dict:
-        """Immediately cancel any in-flight puzzle/deep rollout analysis."""
+    def cancel_active_analysis(self, analysis_id: Optional[str] = None) -> dict:
+        """An ID targets only that deep request. No ID retains cancel-all behavior."""
         with self._worker_cv:
-            self._active_gen += 1
-            self._pending_jobs = []
+            self._cancel_jobs_locked(analysis_id)
             self._worker_cv.notify_all()
         return {"ok": True}
+
+    @staticmethod
+    def _deep_options(
+        legal: List[dict],
+        ranked: Optional[List[dict]],
+        picked_option_key: Optional[int],
+        cached_ranked: Optional[List[dict]] = None,
+    ) -> List[dict]:
+        """Use client options as identifiers only. Simulate server-verified moves together."""
+        by_key = {o["option_key"]: o for o in legal}
+        requested = set()
+        for saved in ranked or []:
+            key = saved.get("option_key", saved.get("action_idx"))
+            if (type(key) is not int or key not in by_key or key in requested
+                    or saved.get("action_idx", key) != key):
+                raise ValueError("推演选项编号与当前局面不符或重复，请重新出题")
+            current = by_key[key]
+            # A slot may have multiple legal red-five / kan variants. A stale
+            # snapshot must never attach one variant's result to another.
+            if (any(saved.get(k) is not None and saved[k] != current[k]
+                    for k in ("action_slot", "mjai_type", "pai", "tsumogiri"))
+                    or (saved.get("consumed") is not None
+                        and saved["consumed"] != current["consumed"])):
+                raise ValueError("推演选项与还原后的动作不一致，请重新出题")
+            if (current["consumed"] and not saved.get("consumed")
+                    and sum(o["action_slot"] == current["action_slot"] for o in legal) > 1
+                    and saved.get("label") != current["label"]):
+                raise ValueError("存档未区分同一动作的不同用牌，请重新出题")
+            requested.add(key)
+
+        if cached_ranked is not None:
+            # Never drop an imported mistake, even when it ranked below the
+            # preview's normal cutoff. Keep cache entries immutable across retries.
+            requested = {o["option_key"] for o in cached_ranked}
+        elif not requested:
+            requested = {o["option_key"] for o in legal[:4]}
+        if picked_option_key is not None:
+            if type(picked_option_key) is not int or picked_option_key not in by_key:
+                raise ValueError("所选动作在当前局面中不合法，请重新作答")
+            requested.add(picked_option_key)
+        return [o for o in legal if o["option_key"] in requested]
 
     def start_deep_analysis(
         self,
@@ -980,8 +1089,12 @@ class PuzzleBank:
         replay: Optional[dict] = None,
         ranked: Optional[List[dict]] = None,
         n_rollouts: Optional[int] = None,
+        picked_option_key: Optional[int] = None,
+        perspective: str = "public",
     ) -> dict:
         """Start a high-precision deep rollout (default 500 GPU / 200 CPU) for an active or imported puzzle."""
+        if perspective not in ("public", "original"):
+            raise ValueError("未知的推演视角")
         self.start_worker()
         target_n = int(n_rollouts) if n_rollouts else self.deep_rollouts_target()
         target_n = max(50, min(1000, target_n))
@@ -996,7 +1109,9 @@ class PuzzleBank:
             kyoku_events = base_meta["kyoku_events"]
             pov_seat = base_meta["pov_seat"]
             board = base_meta["board"]
-            opts_to_run = list(base_meta["ranked"])
+            opts_to_run = self._deep_options(
+                base_meta["all_legal"], ranked, picked_option_key, cached_ranked=base_meta["ranked"]
+            )
         elif replay and replay.get("seed") is not None:
             pov_seat = int(replay.get("pov_seat", 0)) % 4
             env, obs_map, states, kyoku_start = replay_env_to_steps(
@@ -1011,23 +1126,10 @@ class PuzzleBank:
             env_snap = env.clone()
             kyoku_events = list(env.mjai_log[kyoku_start:])
             board = rotate_kyoku_state(reconstruct_kyoku_state(kyoku_events), pov_seat)
-            if ranked:
-                opts_to_run = [dict(o) for o in ranked]
-            else:
-                res = self.model.evaluate_state(states[pov_seat], pov_seat, "konten", obs_map[pov_seat].legal_actions())
-                all_cands = res.get("candidates") or res["top"]
-                opts_to_run = [
-                    {
-                        "action_idx": c["idx"],
-                        "mjai_type": c["mjai"]["type"],
-                        "pai": c["mjai"].get("pai"),
-                        "consumed": c["mjai"].get("consumed", []),
-                        "label": c.get("label", ""),
-                        "q": c.get("q", 0.0),
-                        "q_diff": round(all_cands[0]["q"] - c["q"], 3),
-                    }
-                    for i, c in enumerate(all_cands[:4])
-                ]
+            res = self.model.evaluate_state(states[pov_seat], pov_seat, "konten", obs_map[pov_seat].legal_actions())
+            all_cands = self._puzzle_candidates(res.get("candidates") or res["top"])
+            legal = [self._rollout_option(c, all_cands[0]["q"]) for c in all_cands]
+            opts_to_run = self._deep_options(legal, ranked, picked_option_key)
         else:
             raise ValueError("缺少题目缓存或读档信息，无法启动深度推演")
 
@@ -1041,16 +1143,17 @@ class PuzzleBank:
             "ranked": opts_to_run,
             "n_rollouts": target_n,
             "force_all_options": True,
+            "perspective": perspective,
         }
-        self._store_analysis(analysis_id, "computing", None, progress=(0, target_n))
         with self._worker_cv:
-            self._active_gen += 1
-            job_meta["gen"] = self._active_gen
-            self._pending_jobs = [job_meta]
+            self._cancel_jobs_locked()
+            self._store_analysis(analysis_id, "computing", progress=(0, target_n))
+            self._pending_jobs.append(job_meta)
             self._worker_cv.notify()
         return {
             "analysis_id": analysis_id,
             "n_rollouts": target_n,
+            "perspective": perspective,
             "status": "computing",
         }
 
@@ -1061,7 +1164,7 @@ class PuzzleBank:
         self.start_worker()
 
         with self._worker_cv:
-            self._active_gen += 1
+            self._cancel_jobs_locked()
             ready_q = self._next_ready.get(key)
             if ready_q:
                 ready = ready_q.pop(0)
@@ -1078,10 +1181,20 @@ class PuzzleBank:
 
 
 _bank: Optional[PuzzleBank] = None
+_bank_lock = threading.Lock()
 
 
 def get_puzzle_bank() -> PuzzleBank:
     global _bank
-    if _bank is None:
-        _bank = PuzzleBank()
-    return _bank
+    with _bank_lock:
+        if _bank is None:
+            _bank = PuzzleBank()
+        return _bank
+
+
+def shutdown_puzzle_bank():
+    global _bank
+    with _bank_lock:
+        if _bank is not None:
+            _bank.shutdown()
+            _bank = None

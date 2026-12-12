@@ -303,9 +303,15 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
     }
 
 
+def seats_by_rank(scores: List[int]) -> List[int]:
+    """Resolve tied scores in original seat order, before rotating the board."""
+    return sorted(range(4), key=lambda s: (-scores[s], s))
+
+
 def rotate_kyoku_state(snap: Dict[str, Any], pov_seat: int) -> Dict[str, Any]:
     """Rotate a reconstructed kyoku state so pov_seat becomes seat 0 (bottom)."""
     order = [(pov_seat + i) % 4 for i in range(4)]
+    standings = seats_by_rank(snap["scores"])
     rot_oya = (snap["oya"] - pov_seat) % 4
     rot_last_actor = (snap["last_actor"] - pov_seat) % 4 if snap["last_actor"] >= 0 else -1
 
@@ -327,6 +333,7 @@ def rotate_kyoku_state(snap: Dict[str, Any], pov_seat: int) -> Dict[str, Any]:
         "oya": rot_oya,
         "seat_winds": [WIND_CN[(i - rot_oya) % 4] for i in range(4)],
         "scores": [snap["scores"][s] for s in order],
+        "seat_ranks": [standings.index(s) + 1 for s in order],
         "dora_markers": snap["dora_markers"],
         "dora_tiles": snap["dora_tiles"],
         "live_left": snap["live_left"],
@@ -711,30 +718,4 @@ def compute_macro_play_bonus(overall_luck: int, rank: int, final_score: int, dea
         return 0, "守二有度"
     if rank == 3:
         return 0, "平稳过关"
-    return 0, "防铳失利" if deal_ins == 0 else "遗憾吃四"
-
-
-def decision_leverage_weight(q_all: Any, mask: Any, num_legal: int) -> float:
-    """Leverage weight in [0.35, 1.35] so routine 2-choice skips don't dilute critical discards."""
-    if num_legal <= 1:
-        return 0.0
-    legal_qs = []
-    for i, m in enumerate(mask):
-        if m:
-            legal_qs.append(float(q_all[i]))
-    if len(legal_qs) <= 1:
-        return 0.0
-    legal_qs.sort(reverse=True)
-    gap = max(0.0, legal_qs[0] - legal_qs[1])
-    choice_factor = min(1.0, 0.40 + 0.12 * min(num_legal, 5))
-    sharp_factor = min(1.35, 0.70 + 0.65 * min(1.0, gap / 0.60))
-    return max(0.35, min(1.35, choice_factor * sharp_factor))
-
-
-def compute_play_score(q_loss_sum: float, weight_sum: float) -> int:
-    """0..100 skill score from leverage-weighted Prism Q-loss."""
-    if weight_sum <= 0.0:
-        return 80
-    # Mild smoothing (2.0 * 0.08) prevents 1 mistake in a 3-turn round from collapsing the round score
-    avg_loss = (q_loss_sum + 0.16) / (weight_sum + 2.0)
-    return int(round(max(0.0, min(100.0, 108.0 - avg_loss * 120.0))))
+    return 0, "无铳吃四" if deal_ins == 0 else "遗憾吃四"

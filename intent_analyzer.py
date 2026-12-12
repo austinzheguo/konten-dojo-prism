@@ -1,16 +1,20 @@
 import json
 import random
+import re
+from math import sqrt
+from statistics import stdev
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import riichienv
+
+from rollout_hands import PublicRolloutSampler, original_hand_world
 
 from prism_engine import (
     PrismModel,
     TILE_NAMES_37,
     PlayerView,
     match_idx_to_legal,
-    match_mjai_to_legal,
     mjai_to_deaka,
     tile136_to_mjai,
 )
@@ -189,136 +193,6 @@ def _build_states_from_serialized(
     return states
 
 
-def _is_non_furiten_tenpai(hand_tids: List[int], disc_t34: set) -> bool:
-    """Verify a 0-shanten hand has no winning wait in the player's own discards."""
-    if int(riichienv.calculate_shanten(hand_tids)) != 0:
-        return False
-    used = Counter(t // 4 for t in hand_tids)
-    for t34 in disc_t34:
-        if used[t34] >= 4:
-            continue
-        cand_tid = t34 * 4 + min(3, used[t34])
-        if int(riichienv.calculate_shanten(hand_tids + [cand_tid])) == -1:
-            return False
-    return True
-
-
-def _perturb_opponents_minimal(
-    base_env: riichienv.RiichiEnv,
-    base_events: List[dict],
-    pov_seat: int,
-    rng: random.Random,
-) -> Tuple[riichienv.RiichiEnv, List[dict]]:
-    """Minimalist, zero-yaku-bias hidden-hand perturbation:
-    - Each opponent swaps k in [1, min(L // 2, L - 4)] tiles (always keeps >=50% and >=4 original tiles).
-    - Uniform constraints: exact same shanten (new_sh == orig_sh), never inject own river discards,
-      and already-riichi opponents stay non-furiten tenpai. Lossless fallback to original hand.
-    """
-    env = base_env.clone()
-    dora_set = set(env.dora_indicators)
-    wall = list(env.wall)
-    mutable_idxs = [i for i, tid in enumerate(wall) if tid not in dora_set]
-
-    opp_seats = [p for p in range(4) if p != pov_seat]
-    old_hands = {p: list(env.hands[p]) for p in opp_seats}
-    pool = [wall[i] for i in mutable_idxs]
-    rng.shuffle(pool)
-
-    new_hands: Dict[int, List[int]] = {}
-    for p in opp_seats:
-        hand = old_hands[p]
-        L = len(hand)
-        max_swap = max(0, min(L // 2, L - 4))
-        if max_swap <= 0:
-            new_hands[p] = list(hand)
-            continue
-
-        orig_sh = int(riichienv.calculate_shanten(hand))
-        is_riichi = bool(env.riichi_declared[p])
-        disc_t34 = {tid // 4 for tid in env.discards[p]}
-        k = rng.randint(1, max_swap)
-
-        drop_idxs = set(rng.sample(range(L), k))
-        kept = [hand[i] for i in range(L) if i not in drop_idxs]
-        dropped = [hand[i] for i in range(L) if i in drop_idxs]
-        old_t34_sorted = sorted(t // 4 for t in hand)
-
-        cand_pool = [t for t in pool if (t // 4) not in disc_t34]
-        picked_add = None
-        if len(cand_pool) >= k:
-            max_tries = 150 if (orig_sh == 0 or is_riichi) else 65
-            for _ in range(max_tries):
-                cand_add = rng.sample(cand_pool, k)
-                cand_hand = kept + cand_add
-                if sorted(t // 4 for t in cand_hand) == old_t34_sorted:
-                    continue
-                if is_riichi:
-                    if _is_non_furiten_tenpai(cand_hand, disc_t34):
-                        picked_add = cand_add
-                        break
-                else:
-                    if int(riichienv.calculate_shanten(cand_hand)) == orig_sh:
-                        picked_add = cand_add
-                        break
-
-        if picked_add is not None:
-            for tid in picked_add:
-                pool.remove(tid)
-            pool.extend(dropped)
-            new_hands[p] = sorted(kept + picked_add)
-        else:
-            new_hands[p] = list(hand)
-
-    rng.shuffle(pool)
-    hands_list = [list(env.hands[p]) for p in range(4)]
-    for p in opp_seats:
-        hands_list[p] = new_hands[p]
-    env.hands = hands_list
-    for wi, tid in zip(mutable_idxs, pool):
-        wall[wi] = tid
-    env.wall = wall
-
-    # Fast targeted shallow copy (15x faster than copy.deepcopy; only start_kyoku tehais & opp tsumo mutate)
-    mod_events = []
-    for ev in base_events:
-        t = ev.get("type")
-        if t == "start_kyoku":
-            ev2 = dict(ev)
-            ev2["tehais"] = [list(h) for h in ev["tehais"]]
-            mod_events.append(ev2)
-        elif t == "tsumo" and ev.get("actor") != pov_seat:
-            mod_events.append(dict(ev))
-        else:
-            mod_events.append(ev)
-    for p in opp_seats:
-        if new_hands[p] == old_hands[p]:
-            continue
-        old_mjai = Counter(tile136_to_mjai(t) for t in old_hands[p])
-        repl_queue = [tile136_to_mjai(t) for t in new_hands[p]]
-        r_idx = 0
-        for ev in reversed(mod_events):
-            if r_idx >= len(repl_queue):
-                break
-            t = ev.get("type")
-            if t == "tsumo" and ev.get("actor") == p:
-                pai = ev["pai"]
-                if old_mjai[pai] > 0:
-                    old_mjai[pai] -= 1
-                    ev["pai"] = repl_queue[r_idx]
-                    r_idx += 1
-            elif t == "start_kyoku":
-                teh = ev["tehais"][p]
-                for i in range(len(teh) - 1, -1, -1):
-                    if r_idx >= len(repl_queue):
-                        break
-                    pai = teh[i]
-                    if old_mjai[pai] > 0:
-                        old_mjai[pai] -= 1
-                        teh[i] = repl_queue[r_idx]
-                        r_idx += 1
-    return env, mod_events
-
-
 def _extract_win_yaku_and_bare_pts(
     pre_hand: List[int],
     pre_melds: list,
@@ -329,14 +203,16 @@ def _extract_win_yaku_and_bare_pts(
     player_wind: int,
     round_wind: int,
     fallback_pts: int,
+    *, chankan=False, rinshan=False, haitei=False, houtei=False, first_turn=False,
 ) -> Tuple[List[int], int]:
-    """Return (yaku_ids, bare_hand_points) stripping random ura-dora & ippatsu noise."""
+    """Strategic yaku and the old adjusted display only. Never used for the actual payout."""
     try:
         he = riichienv.HandEvaluator(pre_hand, pre_melds)
         cond = riichienv.Conditions(
             tsumo=is_tsumo,
             riichi=is_riichi,
-            ippatsu=False,
+            ippatsu=False, chankan=chankan, rinshan=rinshan,
+            haitei=haitei, houtei=houtei, tsumo_first_turn=first_turn,
             player_wind=player_wind,
             round_wind=round_wind,
         )
@@ -370,6 +246,16 @@ def _soft_winsorized_mean(values: List[int], is_oya: bool) -> int:
     return int(round(total / len(values)))
 
 
+def _win_hand_points(event, honba, first_hora):
+    """Four-player RiichiEnv gives deposits and honba to the first winner only.
+
+    Each hora has its own deltas. Transfers cancel in the sum, leaving the
+    awarded deposits. Keep all actually awarded han including ura and ippatsu.
+    """
+    deltas = event["deltas"]
+    return int(deltas[event["actor"]] - sum(deltas) - (300 * honba if first_hora else 0))
+
+
 def _summarize_rollout_stats(
     ranked_options: List[dict],
     stats: Dict[int, dict],
@@ -380,14 +266,19 @@ def _summarize_rollout_stats(
     for opt in ranked_options:
         aidx = opt["action_idx"]
         st = stats[aidx]
-        n = max(1, st["n"])
-        wins = st["wins"]
-        win_rate = round(100.0 * wins / n, 1)
-        deal_in_rate = round(100.0 * st["deal_ins"] / n, 1)
+        n = len(st["round_deltas"])
+        wins = len(st["hand_points"])
+
+        def rate(count):
+            return round(100.0 * count / n, 1) if n else None
+
+        win_rate = rate(wins)
+        deal_in_rate = rate(st["deal_ins"])
+        # Keep the original adjusted numbers for previously shipped clients.
         robust_win_pts = _soft_winsorized_mean(st["win_pts_list"], is_oya) if st["win_pts_list"] else 0
         robust_ev = _soft_winsorized_mean(st["round_deltas"], is_oya)
-        riichi_rate = round(100.0 * st["riichis"] / n, 1)
-        call_rate = round(100.0 * st["calls"] / n, 1)
+        riichi_rate = rate(st["riichis"])
+        call_rate = rate(st["calls"])
 
         top_yaku = []
         if wins > 0 and st["yaku_cnt"]:
@@ -404,6 +295,12 @@ def _summarize_rollout_stats(
         entry = {
             "action_idx": aidx,
             "n_rollouts": n,
+            "n_attempted": st["attempted"],
+            "wins": wins,
+            "deal_ins": st["deal_ins"],
+            "mean_delta": round(sum(st["round_deltas"]) / n) if n else None,
+            "mean_delta_se": round(stdev(st["round_deltas"]) / sqrt(n), 1) if n >= 2 else None,
+            "mean_win_points": round(sum(st["hand_points"]) / wins) if wins else None,
             "win_rate": win_rate,
             "deal_in_rate": deal_in_rate,
             "robust_win_pts": robust_win_pts,
@@ -411,11 +308,31 @@ def _summarize_rollout_stats(
             "riichi_rate": riichi_rate,
             "call_rate": call_rate,
             "top_yaku": top_yaku,
-            "is_fold": win_rate < 6.0 and deal_in_rate <= 12.0,
+            "is_fold": n >= 40 and win_rate < 6.0 and deal_in_rate <= 12.0,
         }
         entry.update(static_info.get(aidx, {}))
         out[aidx] = entry
     return out
+
+
+def _empty_stats():
+    return {
+        "attempted": 0, "hand_points": [], "deal_ins": 0, "win_pts_list": [],
+        "round_deltas": [], "riichis": 0, "calls": 0, "yaku_cnt": Counter(),
+    }
+
+
+def _collect_paired_world(stats, games):
+    """An unresolved branch excludes the entire sample from every option."""
+    if len(games) != len(stats) or not all(g["done"] for g in games):
+        return
+    for g in games:
+        total, sample = stats[g["opt_idx"]], g["result"]
+        for key in ("hand_points", "win_pts_list", "round_deltas"):
+            total[key].extend(sample[key])
+        for key in ("deal_ins", "riichis", "calls"):
+            total[key] += sample[key]
+        total["yaku_cnt"].update(sample["yaku_cnt"])
 
 
 def analyze_puzzle_options(
@@ -428,12 +345,19 @@ def analyze_puzzle_options(
     cancel_check: Optional[Callable[[], bool]] = None,
     on_partial: Optional[Callable[[Dict[int, Dict[str, Any]], int, int], None]] = None,
     force_all_options: bool = False,
+    perspective: str = "public",
 ) -> Optional[Dict[int, Dict[str, Any]]]:
     """Run batched Epsilon-Prism v760 Monte Carlo rollouts with Common Random Numbers for each option.
 
     Supports immediate cancellation via cancel_check() and auto-scales batch size for GPU vs CPU.
     Returns dict keyed by action_idx (or None if cancelled).
     """
+    if perspective not in ("public", "original"):
+        raise ValueError("不支持的推演视角。")
+    if len({opt["action_idx"] for opt in ranked_options}) != len(ranked_options):
+        raise ValueError("推演选项编号重复，请重新出题。")
+    sampler = (PublicRolloutSampler(base_env.game_mode, kyoku_events, pov_seat)
+               if perspective == "public" else None)
     model = PrismModel.get()
     is_oya = int(base_env.oya) == pov_seat
 
@@ -445,25 +369,14 @@ def analyze_puzzle_options(
             static_info[aidx] = compute_discard_ukeire(board, opt["pai"])
         else:
             static_info[aidx] = {}
+        static_info[aidx]["perspective"] = perspective
 
     # 2) Run N_rollouts x N_options in hardware-optimal chunks
     base_seed = random.randint(1, 2_000_000_000)
-    stats: Dict[int, dict] = {}
-    for opt in ranked_options:
-        aidx = opt["action_idx"]
-        stats[aidx] = {
-            "n": 0,
-            "wins": 0,
-            "deal_ins": 0,
-            "win_pts_list": [],
-            "round_deltas": [],
-            "riichis": 0,
-            "calls": 0,
-            "yaku_cnt": Counter(),
-        }
+    stats = {opt["action_idx"]: _empty_stats() for opt in ranked_options}
 
-    # Minimalist same-shanten perturbed worlds + shuffled remaining wall (CRN across all options)
-    # Use progressive 2-stage chunks when on_partial is provided so UI renders in ~0.8s!
+    # One sampled world per trial, cloned for every candidate.
+    # Send partial counts after each chunk.
     chunk_cap = model.hw_profile["rollout_chunk_cap"]
     if chunk_cap <= 0:
         if on_partial is not None and n_rollouts > 120:
@@ -476,50 +389,48 @@ def analyze_puzzle_options(
     else:
         cs = max(10, min(20, chunk_cap // max(1, len(ranked_options))))
         chunk_ranges = [(s, min(n_rollouts, s + cs)) for s in range(0, n_rollouts, cs)]
-    max_ticks = 95
+    # A full hand with reactions/riichi can exceed 95 ticks. Retain a safety
+    # limit but never count unresolved games as draws or as zero-point results.
+    max_ticks = 256
 
-    # Clearly inferior options (q_diff >= 2.0, never top 2) only need the first chunk (~16 rollouts),
-    # unless force_all_options is enabled (explicit deep rollout).
-    deep_opt_idxs = set()
-    for oi, opt in enumerate(ranked_options):
-        if force_all_options or oi < 2 or float(opt.get("q_diff", 0.0) or 0.0) < 2.0:
-            deep_opt_idxs.add(opt["action_idx"])
-
-    for chunk_idx, (start_r, end_r) in enumerate(chunk_ranges):
+    # Retain the old force_all_options argument for callers, but avoid
+    # comparing differently sized samples even in the quick preview.
+    for start_r, end_r in chunk_ranges:
         if cancel_check is not None and cancel_check():
             return None
-        active_opts = ranked_options if chunk_idx == 0 else [
-            o for o in ranked_options if o["action_idx"] in deep_opt_idxs
-        ]
-        if not active_opts:
-            break
+        for option in ranked_options:
+            stats[option["action_idx"]]["attempted"] += end_r - start_r
 
         def _build_world_games(r: int):
             rng_r = random.Random(base_seed + r * 7919)
-            det_env, world_events = _perturb_opponents_minimal(base_env, kyoku_events, pov_seat, rng_r)
+            world = (sampler.sample(rng_r) if sampler is not None else
+                     original_hand_world(base_env, kyoku_events, rng_r))
+            if world is None:
+                return []
+            det_env, world_events = world
             world_ev_strs = _serialize_events_by_seat(world_events)
             world_log_len = len(det_env.mjai_log)
             world_round_key = (int(det_env.round_wind), int(det_env.kyoku_idx), int(det_env.honba))
             world_init_score = int(det_env.scores()[pov_seat])
             world_init_riichi = bool(det_env.riichi_declared[pov_seat])
-            world_init_calls = len(det_env.melds[pov_seat])
+            world_init_calls = sum(m.opened for m in det_env.melds[pov_seat])
             out_g = []
-            for opt_i, opt in enumerate(active_opts):
-                g_env = det_env if opt_i == len(active_opts) - 1 else det_env.clone()
+            for opt_i, opt in enumerate(ranked_options):
+                g_env = det_env if opt_i == len(ranked_options) - 1 else det_env.clone()
                 obs_map = {p: obs for p, obs in g_env.get_observations().items() if obs.legal_actions()}
                 if pov_seat not in obs_map:
-                    continue
+                    return []
                 defer_seats = {p for p, ob in obs_map.items() if p != pov_seat and len(ob.legal_actions()) > 1}
                 g_states = _build_states_from_serialized(world_ev_strs, defer_last_seats=defer_seats or None)
                 forced_mjai = _opt_to_mjai(opt, g_states[pov_seat], pov_seat)
                 forced_mjai_2 = None
-                if opt.get("mjai_type") == "reach" and opt.get("pai"):
+                if opt.get("mjai_type") == "reach":
                     rpai = opt["pai"]
                     forced_mjai_2 = {
                         "type": "dahai",
                         "actor": pov_seat,
                         "pai": rpai,
-                        "tsumogiri": (g_states[pov_seat].last_self_tsumo() == rpai),
+                        "tsumogiri": opt.get("tsumogiri", g_states[pov_seat].last_self_tsumo() == rpai),
                     }
                 out_g.append({
                     "opt_idx": opt["action_idx"],
@@ -537,10 +448,12 @@ def analyze_puzzle_options(
                 })
             return out_g
 
-        r_indices = list(range(start_r, end_r))
-        games = []
-        for g_list in model._encode_pool.map(_build_world_games, r_indices):
-            games.extend(g_list)
+        worlds = list(model._encode_pool.map(_build_world_games, range(start_r, end_r)))
+        games = [g for world in worlds for g in world]
+        if not games and start_r == 0:
+            # The public constraints are not satisfiable within our sampling
+            # budget. Do not spend a long deep job retrying or invent a draw.
+            break
 
         # 3) Step all games in this chunk together using batched Epsilon-Prism v760 GPU/CPU inference!
         for tick in range(max_ticks):
@@ -560,12 +473,12 @@ def analyze_puzzle_options(
                     evs = list(obs.new_events()) if tick > 0 else []
 
                     if tick == 0 and p == pov_seat and g["forced_mjai"] is not None:
-                        step_actions[gi][p] = match_mjai_to_legal(obs, g["forced_mjai"])
+                        step_actions[gi][p] = _forced_action(obs, g["forced_mjai"])
                         continue
                     if tick == 1 and p == pov_seat and g.get("forced_mjai_2") is not None:
                         if evs:
                             g["states"][p].update_events(evs, encode_last=False)
-                        step_actions[gi][p] = match_mjai_to_legal(obs, g["forced_mjai_2"])
+                        step_actions[gi][p] = _forced_action(obs, g["forced_mjai_2"])
                         g["forced_mjai_2"] = None
                         continue
 
@@ -582,8 +495,9 @@ def analyze_puzzle_options(
 
                     if evs:
                         g["states"][p].queue_events(evs)
-                    diff = "konten" if p == pov_seat else "saint"
-                    batch_items.append((g["states"][p], p, diff, legal))
+                    # Every seat uses deterministic first-choice Prism. Sampling
+                    # easier bots independently would add noise between options.
+                    batch_items.append((g["states"][p], p, "konten", legal))
                     batch_refs.append((gi, p, obs, legal))
 
             if batch_items:
@@ -608,6 +522,9 @@ def analyze_puzzle_options(
                     pre_round_wind = int(env.round_wind)
                     pre_last_tile = env.last_discard
                     pre_drawn = env.drawn_tile
+                    pre_rinshan = bool(env.is_rinshan_flag)
+                    pre_last = len(env.wall) <= 14
+                    pre_first = not env.discards[pov_seat] and not any(env.melds)
 
                 g["obs_map"] = env.step(acts)
 
@@ -621,17 +538,21 @@ def analyze_puzzle_options(
                     continue
 
                 g["done"] = True
-                st = stats[g["opt_idx"]]
+                st = g["result"] = _empty_stats()
                 new_evs = env.mjai_log[g["init_log_len"]:]
                 pov_riichi = g["init_riichi"]
                 pov_called = g["init_calls"] > 0
                 pov_dealt_in = False
 
+                first_hora = True
+                last_move = None
                 for ev in new_evs:
                     et = ev.get("type")
                     if et == "end_kyoku":
                         break
-                    if et == "reach" and ev.get("actor") == pov_seat:
+                    if et in ("tsumo", "dahai", "kakan", "ankan"):
+                        last_move = ev
+                    if et == "reach_accepted" and ev.get("actor") == pov_seat:
                         pov_riichi = True
                     elif et in ("pon", "chi", "daiminkan") and ev.get("actor") == pov_seat:
                         pov_called = True
@@ -640,14 +561,19 @@ def analyze_puzzle_options(
                         target = ev["target"]
                         deltas = ev.get("deltas", [0, 0, 0, 0])
                         if actor == pov_seat:
-                            st["wins"] += 1
+                            st["hand_points"].append(_win_hand_points(ev, g["init_round_key"][2], first_hora))
                             raw_pts = max(0, int(deltas[pov_seat]))
                             bare_pts = raw_pts
                             if pov_winning:
                                 is_tsumo = (actor == target)
                                 raw_last = pre_last_tile[1] if isinstance(pre_last_tile, (tuple, list)) else pre_last_tile
                                 raw_drawn = pre_drawn[1] if isinstance(pre_drawn, (tuple, list)) else pre_drawn
-                                win_tid = raw_drawn if (is_tsumo and raw_drawn is not None) else raw_last
+                                if last_move is None:
+                                    last_move = next((m for m in reversed(kyoku_events)
+                                                      if m["type"] in ("tsumo", "dahai", "kakan", "ankan")), {})
+                                chankan = not is_tsumo and last_move.get("type") in ("kakan", "ankan")
+                                win_tid = raw_drawn if is_tsumo else (
+                                    pov_act.tile if pov_act.tile is not None else raw_last)
                                 if win_tid is not None:
                                     p_wind = (pov_seat - pre_oya) % 4
                                     yakus, bare_pts = _extract_win_yaku_and_bare_pts(
@@ -660,6 +586,10 @@ def analyze_puzzle_options(
                                         p_wind,
                                         pre_round_wind,
                                         raw_pts,
+                                        chankan=chankan, rinshan=is_tsumo and pre_rinshan,
+                                        haitei=is_tsumo and pre_last and not pre_rinshan,
+                                        houtei=not is_tsumo and pre_last and not chankan,
+                                        first_turn=pre_first and is_tsumo,
                                     )
                                     for yid in set(yakus):
                                         if yid in YAKU_CN:
@@ -667,44 +597,93 @@ def analyze_puzzle_options(
                             st["win_pts_list"].append(bare_pts)
                         elif target == pov_seat and actor != pov_seat:
                             pov_dealt_in = True
+                        first_hora = False
 
                 if pov_dealt_in:
                     st["deal_ins"] += 1
-                st["n"] += 1
                 st["round_deltas"].append(int(env.scores()[pov_seat]) - g["init_score"])
                 if pov_riichi and not g["init_riichi"]:
                     st["riichis"] += 1
                 if pov_called and g["init_calls"] == 0:
                     st["calls"] += 1
 
-        # Count any rare unfinished games cleanly
-        for g in games:
-            if not g["done"]:
-                st = stats[g["opt_idx"]]
-                st["n"] += 1
-                st["round_deltas"].append(int(g["env"].scores()[pov_seat]) - g["init_score"])
-
-        # Emit progressive partial result right after first chunk!
+        for world in worlds:
+            _collect_paired_world(stats, world)
         if on_partial is not None and end_r < n_rollouts:
             on_partial(_summarize_rollout_stats(ranked_options, stats, static_info, is_oya), end_r, n_rollouts)
 
-    # 4) Format clean outlier-resistant results per option
+    # 4) Only completed hands contribute to each option.
     return _summarize_rollout_stats(ranked_options, stats, static_info, is_oya)
 
 
 def _opt_to_mjai(opt: dict, state, actor: int) -> dict:
+    """Translate an option without letting an unknown action become a pass."""
     mtype = opt.get("mjai_type")
-    if mtype == "dahai":
-        pai = opt["pai"]
-        tsumogiri = (state.last_self_tsumo() == pai)
-        return {"type": "dahai", "actor": actor, "pai": pai, "tsumogiri": tsumogiri}
-    if mtype == "reach":
-        return {"type": "reach", "actor": actor}
+    if mtype in ("dahai", "reach"):
+        pai = opt.get("pai")
+        if pai not in TILE_NAMES_37:
+            raise ValueError("切牌或立直选项缺少明确的弃牌，请重新出题。")
+        if mtype == "reach":
+            return {"type": "reach", "actor": actor}
+        return {"type": mtype, "actor": actor, "pai": pai,
+                "tsumogiri": opt.get("tsumogiri", state.last_self_tsumo() == pai)}
     if mtype in ("pon", "chi", "daiminkan", "ankan", "kakan"):
-        d = {"type": mtype, "actor": actor, "consumed": opt.get("consumed", [])}
-        if opt.get("pai"):
-            d["pai"] = opt["pai"]
-        return d
-    if mtype == "ryukyoku":
-        return {"type": "ryukyoku"}
-    return {"type": "none"}
+        used = opt.get("consumed") or []
+        # Legacy exports recorded the chi tiles only in the Chinese label.
+        if not used and mtype == "chi":
+            match = re.search(r"\(([1-9][mps]r?)([1-9][mps]r?)\)$", opt.get("label") or "")
+            if match:
+                used = list(match.groups())
+        return {"type": mtype, "actor": actor, "consumed": used, "pai": opt.get("pai")}
+    if mtype in ("hora", "none", "ryukyoku"):
+        return {"type": mtype, "actor": actor}
+    raise ValueError("未知的推演选项，请重新出题。")
+
+
+_A = riichienv.ActionType
+_FORCED_TYPES = {
+    "dahai": (_A.DISCARD,), "reach": (_A.RIICHI,), "hora": (_A.TSUMO, _A.RON),
+    "chi": (_A.CHI,), "pon": (_A.PON,), "daiminkan": (_A.DAIMINKAN,),
+    "ankan": (_A.ANKAN,), "kakan": (_A.KAKAN,), "ryukyoku": (_A.KYUSHU_KYUHAI,),
+    "none": (_A.PASS,),
+}
+
+
+def _forced_action(obs, move):
+    """Force the exact choice being measured, including the red-five variant."""
+    kind = move["type"]
+    tile = move.get("pai")
+    used = sorted(move.get("consumed") or [])
+    matches = []
+    for act in obs.legal_actions():
+        if act.action_type not in _FORCED_TYPES[kind]:
+            continue
+        if tile:
+            tid = act.tile
+            if tid is None and kind == "ankan" and act.consume_tiles:
+                tid = act.consume_tiles[0]
+            if tid is None:
+                continue
+            actual = tile136_to_mjai(tid)
+            if kind == "ankan":
+                # The representative tile of a four-tile set may be its red five.
+                if mjai_to_deaka(actual) != mjai_to_deaka(tile):
+                    continue
+            elif actual != tile:
+                continue
+        if used and sorted(tile136_to_mjai(t) for t in act.consume_tiles) != used:
+            continue
+        matches.append(act)
+    if not matches:
+        raise ValueError("推演选项与当前局面的合法动作不一致，请重新出题。")
+    if kind == "dahai":
+        drawn = obs.drawn_tile
+        for act in matches:
+            if (act.tile == drawn) == bool(move.get("tsumogiri")):
+                return act
+    elif len(matches) > 1:
+        variants = {(tile136_to_mjai(a.tile) if a.tile is not None else None,
+                     tuple(sorted(tile136_to_mjai(t) for t in a.consume_tiles))) for a in matches}
+        if len(variants) > 1:
+            raise ValueError("存档缺少具体的吃碰杠用牌，无法区分多个选项，请重新出题。")
+    return matches[0]

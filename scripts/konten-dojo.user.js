@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         魂天道场 · 雀魂复盘
 // @namespace    https://github.com/iqichen/konten-dojo
-// @version      4.0.0
+// @version      4.3.0
 // @homepageURL  https://github.com/austinzheguo/konten-dojo-prism
 // @updateURL    https://raw.githubusercontent.com/austinzheguo/konten-dojo-prism/main/scripts/konten-dojo.user.js
 // @downloadURL  https://raw.githubusercontent.com/austinzheguo/konten-dojo-prism/main/scripts/konten-dojo.user.js
@@ -27,7 +27,7 @@
 
   const PAGE_WIN = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   // Keep the upstream @name and @namespace so installing Prism replaces the old capture script.
-  const VERSION = '4.0.0';
+  const VERSION = '4.3.0';
   const DOJO_URL = 'http://127.0.0.1:8765';
   const MAX_RAW_QUEUE = 120;
 
@@ -2139,6 +2139,7 @@
       const viewingSeat = isThisOpen
         ? (typeof state.activeReviewSeat === 'number' ? state.activeReviewSeat : selfSeat)
         : -1;
+      const currentScore = scoreRec.data.score_version === "prism-v2";
       const rows = scoreRec.data.seats.map((s) => {
         const pCol = s.overall_play >= 85 ? '#4ade80' : (s.overall_play >= 70 ? '#38bdf8' : '#fda4af');
         const lCol = s.overall_luck >= 90 ? '#fde047' : (s.overall_luck >= 75 ? '#f5c542' : (s.overall_luck >= 60 ? '#cbd5e1' : (s.overall_luck >= 45 ? '#c084fc' : '#f87171')));
@@ -2160,7 +2161,7 @@
             <div class="p-pts">${fmtPts(s.score)} 点</div>
           </td>
           <td class="num">
-            <div class="big-num" style="color:${pCol};">${s.overall_play}</div>
+            <div class="big-num" style="color:${pCol};">${Number.isFinite(s.overall_play) ? s.overall_play.toFixed(1) : "—"}</div>
             ${mbHtml}
           </td>
           <td class="num">
@@ -2171,8 +2172,8 @@
             <div><span class="wl-win">${s.wins}和</span> <span class="wl-lose">${s.deal_ins}铳</span></div>
           </td>
           <td class="num">
-            <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;">${s.match_rate}%<span class="row-cue">›</span></div>
-            <div class="sub-meta">${s.bad_moves}恶手</div>
+            <div style="font-size:12.5px;font-weight:700;color:#e2e8f0;">${Number.isFinite(s.match_rate) ? s.match_rate.toFixed(1) + "%" : "—"}<span class="row-cue">›</span></div>
+            <div class="sub-meta">${s.bad_moves}恶手${currentScore && Number.isFinite(s.mean_loss) ? " · 平均损失 " + s.mean_loss.toFixed(5) : ""}</div>
           </td>
         </tr>`;
       }).join('');
@@ -2183,7 +2184,7 @@
             <th class="num">操作分</th>
             <th class="num">运气分</th>
             <th class="num">和 / 铳</th>
-            <th class="num">一致 · 恶手</th>
+            <th class="num">${currentScore ? "首选一致" : "旧版一致"} · 恶手</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -2326,7 +2327,7 @@
         <div class="rd-row ${isFocus ? 'focus' : ''} ${hasBads ? 'clickable' : ''} ${isOpen ? 'open' : ''}" data-rd="${r.idx}" data-has-bads="${hasBads ? '1' : '0'}">
           <div class="rd-lbl"><span class="rd-caret">${hasBads ? (isOpen ? '▾' : '▸') : '·'}</span><span>${escHtml(r.label)}</span></div>
           <div class="rd-delta ${dtCls}">${dtStr}</div>
-          <div class="rd-play ${pCls}">${r.play_score}</div>
+          <div class="rd-play ${pCls}">${Number.isFinite(r.play_score) ? r.play_score.toFixed(1) : "—"}</div>
           <div class="rd-luck ${lCls}">${r.luck_score}<small>${escHtml(r.luck_tag)}</small></div>
           <div class="rd-bad-col ${!hasBads ? 'none' : (isFocus ? 'focus' : '')}">${hasBads ? `${bads.length}手 ${isOpen ? '▴' : '▾'}` : '—'}</div>
         </div>

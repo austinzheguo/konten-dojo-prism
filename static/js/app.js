@@ -89,11 +89,10 @@ async function convertPlayToPuzzle() {
   }
   const built = buildCurrentExportPayload();
   if (!built || !built.payload) return;
-  switchTab("puzzle");
-  await applyImportedJson(built.payload);
+  await applyImportedJson(built.payload, "puzzle");
 }
 
-function switchTab(tab) {
+function switchTab(tab, generatePuzzle = true) {
   if (activeTab === "puzzle" && tab !== "puzzle" && typeof stopDeepRolloutPoll === "function") {
     stopDeepRolloutPoll(true);
   }
@@ -101,7 +100,8 @@ function switchTab(tab) {
   _applyDockModeUi(tab);
   if (tab === "puzzle") {
     renderPuzzleStats();
-    if (!pzData && !pzLoading) loadPuzzle();
+    if (generatePuzzle && !pzData && !pzLoading) loadPuzzle();
+    else if (pzData && !pzLoading) renderPuzzle();
   } else if (tab === "play") {
     updatePlayCfgSummary();
   }
@@ -156,6 +156,7 @@ function _buildUnifiedBaseSnapshot(board, meta) {
     model: meta.model,
     round: {
       label: board.round_label,
+      seat_ranks: board.seat_ranks,
       honba: board.honba,
       kyotaku: board.kyotaku,
       turn: meta.turn,
@@ -196,7 +197,7 @@ function buildCurrentExportPayload() {
     const b = pzData.board;
     const letterByAction = {};
     for (const o of pzData.options || []) letterByAction[o.action_idx] = o.letter;
-    const pickedBestObj = pzBestPick ? (pzData.options || []).find(o => o.letter === pzBestPick) : null;
+    const pickedBestObj = getPickedOptionObj();
     const pickedWorstObj = pzWorstPick ? (pzData.options || []).find(o => o.letter === pzWorstPick) : null;
 
     payload = _buildUnifiedBaseSnapshot(b, {
@@ -211,13 +212,24 @@ function buildCurrentExportPayload() {
       replay: pzData.replay,
     });
     payload.mode = pzData.mode || (isBestWorstPuzzle() ? "best_worst" : "single");
+    payload.score_version = pzData._imported ? pzData.score_version : PRISM_SCORE_VERSION;
     payload.stage = pzData.stage_cn;
     payload.stage_key = pzData.stage;
     // Keep the konten-dojo-v2 wire keys so older tools can read these snapshots.
-    payload.mortal_options = (pzData.ranked || []).map(item => {
+    // Free choice can include an answer outside the usual top four.
+    const exportedOptions = isFreePuzzle() && pzData.all_legal?.length ? pzData.all_legal : (pzData.ranked || []);
+    payload.ranked_count = pzData.ranked?.length;
+    if (isFreePuzzle()) payload.ranked_keys = pzData.ranked?.map(o => o.action_idx);
+    payload.mortal_options = exportedOptions.map((item, index) => {
       const an = pzData.analysis ? pzData.analysis[String(item.action_idx)] : null;
       const o = {
-        letter: letterByAction[item.action_idx] || null,
+        letter: letterByAction[item.action_idx] || (isFreePuzzle() ? String(index + 1) : null),
+        action_idx: item.action_idx,
+        option_key: item.option_key ?? item.action_idx,
+        action_slot: item.action_slot,
+        consumed: item.consumed ?? item.mjai?.consumed,
+        tsumogiri: item.tsumogiri ?? item.mjai?.tsumogiri,
+        is_actual: !!item.is_actual,
         label: item.label,
         pai: item.pai || (item.mjai && item.mjai.pai) || null,
         mjai_type: item.mjai_type || (item.mjai && item.mjai.type) || null,
@@ -231,6 +243,13 @@ function buildCurrentExportPayload() {
       if (an) {
         o.intent = {
           n_rollouts: an.n_rollouts,
+          n_attempted: an.n_attempted,
+          perspective: an.perspective,
+          mean_delta_se: an.mean_delta_se,
+          wins: an.wins,
+          deal_ins: an.deal_ins,
+          mean_delta: an.mean_delta,
+          mean_win_points: an.mean_win_points,
           win_rate: an.win_rate,
           deal_in_rate: an.deal_in_rate,
           robust_win_pts: an.robust_win_pts,
@@ -258,7 +277,7 @@ function buildCurrentExportPayload() {
         : null;
     } else {
       payload.user_choice = pzRevealed && pickedBestObj
-        ? { letter: pickedBestObj.letter, label: pickedBestObj.label, is_best: !!pickedBestObj.is_best }
+        ? { letter: pickedBestObj.letter, action_idx: pickedBestObj.action_idx, label: pickedBestObj.label, is_best: !!pickedBestObj.is_best }
         : null;
     }
     filename = `${tsFile}_${pzData.stage_cn || "考题"}_${b.round_label}_第${pzData.turn}巡.json`;
@@ -338,6 +357,7 @@ function _boardFromImportedJson(data) {
   if (hasDrawn) hand.push(s.drawn_tile);
   return {
     round_label: r.label || "东1局",
+    seat_ranks: r.seat_ranks,
     honba: r.honba || 0,
     kyotaku: r.kyotaku || 0,
     live_left: r.live_left !== undefined ? r.live_left : 0,
@@ -399,6 +419,7 @@ function importedPuzzleOptions(raw) {
   // Option IDs also occur in inline click handlers. Only accept the IDs our
   // exports use, including numeric fallbacks for older free-choice puzzles.
   const seen = new Set();
+  const actions = new Set();
   return raw.map((o, idx) => {
     const letter = String(o?.letter || "ABCDEF"[idx] || (idx + 1));
     if (!/^(?:[A-Z]|[1-9]\d?)$/.test(letter) || seen.has(letter)) {
@@ -412,7 +433,17 @@ function importedPuzzleOptions(raw) {
     if (o.intent?.top_yaku != null && !Array.isArray(o.intent.top_yaku)) {
       throw new Error("何切存档的役种列表无效");
     }
-    return { ...o, letter, label: String(o.label ?? ""), q: Number(o.q) };
+    const id = o.action_idx ?? o.option_key ?? idx;
+    const validId = value => Number.isSafeInteger(value) && value >= 0;
+    if (!validId(id) || actions.has(id) || (o.action_slot != null && !validId(o.action_slot))) {
+      throw new Error("何切存档的动作编号无效或重复");
+    }
+    actions.add(id);
+    if (o.consumed != null && (!Array.isArray(o.consumed) || o.consumed.length > 4 ||
+        o.consumed.some(t => typeof t !== "string"))) {
+      throw new Error("何切存档的副露牌无效");
+    }
+    return { ...o, action_idx: id, letter, label: String(o.label ?? ""), q: Number(o.q) };
   });
 }
 
@@ -439,27 +470,33 @@ async function applyImportedJson(data, targetTab = null) {
   // Target tab is "puzzle" (何切)
   const rawOpts = Array.isArray(data.mortal_options) && data.mortal_options.length
     ? importedPuzzleOptions(data.mortal_options) : null;
-  if (activeTab !== "puzzle") switchTab("puzzle");
+  if (activeTab !== "puzzle") switchTab("puzzle", false);
   syncCurrentPuzzleHistory();
   stopPuzzlePoll();
   if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
   if (rawOpts) {
     const board = _boardFromImportedJson(data);
-    const legacyScores = !/prism/i.test(data.model || "");
+    const legacyScores = data.model !== PRISM_REVIEW_MODEL;
     const bestMax = legacyScores ? LEGACY_BEST_MAX : Q_BEST_MAX;
-    const isBW = data.mode === "best_worst" || rawOpts.length === 6;
+    const free = data.mode === "free";
+    const isBW = data.mode === "best_worst" || (!data.mode && rawOpts.length === 6);
     const restoredAnalysis = {};
     let hasRestoredAnalysis = false;
     const maxQ = Math.max(...rawOpts.map(o => o.q));
     const minQ = Math.min(...rawOpts.map(o => o.q));
-    const ranked = rawOpts.map((o, idx) => {
+    const candidates = rawOpts.sort((a, b) => b.q - a.q).map((o, idx) => {
       if (o.intent) {
-        restoredAnalysis[String(idx)] = { ...o.intent, action_idx: idx };
+        restoredAnalysis[String(o.action_idx)] = { ...o.intent, action_idx: o.action_idx };
         hasRestoredAnalysis = true;
       }
       return {
         rank: idx + 1,
-        action_idx: idx,
+        action_idx: o.action_idx,
+        option_key: o.action_idx,
+        action_slot: o.action_slot,
+        consumed: o.consumed,
+        tsumogiri: o.tsumogiri,
+        is_actual: !!o.is_actual,
         letter: o.letter,
         label: o.label || "",
         pai: o.pai || null,
@@ -467,26 +504,39 @@ async function applyImportedJson(data, targetTab = null) {
         q: o.q,
         rel_prob: o.rel_prob,
         raw_prob: o.raw_prob,
-        q_diff: o.q_diff,
+        q_diff: Math.max(0, maxQ - o.q),
         is_best: verdictFromQLoss(maxQ - o.q, bestMax) === "ok",
         is_worst: isBW && verdictFromQLoss(o.q - minQ, bestMax) === "ok",
         shanten: o.shanten !== undefined ? o.shanten : (o.intent ? o.intent.shanten : undefined),
         ukeire: o.ukeire !== undefined ? o.ukeire : (o.intent ? o.intent.ukeire : undefined),
       };
     });
+    let ranked = candidates;
+    if (free && Array.isArray(data.ranked_keys)) {
+      const keys = new Set(data.ranked_keys);
+      if (!keys.has(candidates[0].action_idx) || keys.size !== data.ranked_keys.length ||
+          candidates.filter(o => keys.has(o.action_idx)).length !== keys.size) {
+        throw new Error("何切存档的推演选项与合法动作不一致");
+      }
+      ranked = candidates.filter(o => keys.has(o.action_idx) || o.is_actual);
+    } else if (free && Number.isInteger(data.ranked_count) && data.ranked_count > 0) {
+      // Older snapshots stored the size, but an actual discard may be below the cut.
+      ranked = candidates.filter((o, i) => i < data.ranked_count || o.is_actual);
+    }
     const options = ranked.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
     const stageKey = data.stage_key || (String(data.stage || "").includes("序") || String(data.stage || "").includes("前") ? "early" : (String(data.stage || "").includes("终") || String(data.stage || "").includes("后") ? "late" : "mid"));
 
     pzData = {
       _imported: true,
       _legacyScores: legacyScores,
-      mode: isBW ? "best_worst" : "single",
+      score_version: data.score_version,
+      mode: free ? "free" : isBW ? "best_worst" : "single",
       imported_prev_choice: data.user_choice || null,
       puzzle_id: null,
       stage: stageKey,
       stage_cn: data.stage || "复刻题",
       turn: (data.round && data.round.turn) || 0,
-      num_choices: options.length,
+      num_choices: free ? 0 : options.length,
       shanten: (data.self && data.self.shanten !== undefined) ? data.self.shanten : 0,
       waits: (data.self && data.self.waits) || [],
       at_furiten: !!(data.self && data.self.at_furiten),
@@ -495,6 +545,7 @@ async function applyImportedJson(data, targetTab = null) {
       replay: data.replay || null,
       options,
       ranked,
+      all_legal: free ? candidates : undefined,
       model_tag: data.model || "unknown",
       analysis_status: hasRestoredAnalysis ? "ready" : "none",
       analysis: hasRestoredAnalysis ? restoredAnalysis : null,
@@ -589,13 +640,14 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (activeTab !== "puzzle" || !pzData) return;
+  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button")) return;
   const k = e.key.toUpperCase();
   if (!pzRevealed) {
     if (isFreePuzzle()) return;
-    const map = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E", "6": "F", "A": "A", "B": "B", "C": "C", "D": "D", "E": "E", "F": "F" };
-    if (map[k]) {
+    const opt = /^[1-9]$/.test(k) ? pzData.options[Number(k) - 1] : pzData.options.find(o => o.letter === k);
+    if (opt) {
       e.preventDefault();
-      answerPuzzle(map[k]);
+      answerPuzzle(opt.letter);
     }
   } else if (e.key === " " || e.key === "Enter") {
     e.preventDefault();
@@ -608,10 +660,17 @@ let msJob = null;
 let msJobIdx = 0;
 let msPlayContext = null;
 let msPrewarmed = null; // { jobId, idx, numChoices, data }
+let msPrewarmGeneration = 0;
+
+function invalidatePrewarm() {
+  msPrewarmGeneration++;
+  msPrewarmed = null;
+}
 
 function prewarmNextMajsoulMistake(jobId, nextIdx, numChoices) {
   if (!msJob || msJob.job_id !== jobId || nextIdx >= msJob.items.length) return;
   if (msPrewarmed && msPrewarmed.jobId === jobId && msPrewarmed.idx === nextIdx && msPrewarmed.numChoices === numChoices) return;
+  const generation = ++msPrewarmGeneration;
   fetch("/api/majsoul_load_turn", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -626,7 +685,7 @@ function prewarmNextMajsoulMistake(jobId, nextIdx, numChoices) {
   })
     .then(r => (r.ok ? r.json() : null))
     .then(data => {
-      if (data && msJob && msJob.job_id === jobId) {
+      if (data && generation === msPrewarmGeneration && msJob && msJob.job_id === jobId) {
         msPrewarmed = { jobId, idx: nextIdx, numChoices, data };
       }
     })
@@ -691,11 +750,11 @@ function clearMajsoulPlayBar() {
 
 async function loadMajsoulMistakeItem(idx) {
   if (!msJob || !msJob.items || idx < 0 || idx >= msJob.items.length || pzLoading) return;
+  const previousIdx = msJobIdx;
   msJobIdx = idx;
   stopPuzzlePoll();
   if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
   pzLoading = true;
-  resetPuzzlePicks();
   renderMajsoulQueueBar();
   const btn = document.getElementById("genPuzzleBtn");
   if (btn) { btn.textContent = "还原中…"; btn.disabled = true; }
@@ -712,7 +771,7 @@ async function loadMajsoulMistakeItem(idx) {
       msPrewarmed.numChoices === pzNumChoices
     ) {
       pzData = msPrewarmed.data;
-      msPrewarmed = null;
+      invalidatePrewarm();
     } else {
       const res = await fetch("/api/majsoul_load_turn", {
         method: "POST",
@@ -728,6 +787,7 @@ async function loadMajsoulMistakeItem(idx) {
       if (!res.ok) throw new Error(await res.text());
       pzData = await res.json();
     }
+    resetPuzzlePicks();
     pushPuzzleToHistory();
     renderPuzzle();
     if (pzData.puzzle_id && (pzData.analysis_status === "computing" || pzData.analysis_status === "partial")) {
@@ -736,6 +796,8 @@ async function loadMajsoulMistakeItem(idx) {
     prewarmNextMajsoulMistake(msJob.job_id, idx + 1, pzNumChoices);
   } catch (e) {
     console.error(e);
+    msJobIdx = previousIdx;
+    if (pzData) renderPuzzle();
     showToast("局面还原失败：" + (e.message || e));
   } finally {
     pzLoading = false;

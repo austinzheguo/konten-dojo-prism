@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-330 -330 660 660" fill="none" stroke="#bdd6c0">
+  <defs>
+    <g id="corner">
+      <path d="M-75 -250 A261 261 0 0 1 -10 -261 M10 -261 A261 261 0 0 1 75 -250"/>
+      <path d="M-130 -226 A261 261 0 0 1 -85 -247 M85 -247 A261 261 0 0 1 130 -226" stroke-dasharray="1 4" stroke-width="3"/>
+      <path d="M-5 -261 L0 -276 L5 -261 L0 -253Z" fill="#ecd191" stroke="none"/>
+      <path d="M-13 -263 Q-25 -274 -7 -280 L0 -289 L7 -280 Q25 -274 13 -263"/>
+      <path d="M-13 -265 Q-15 -274 -24 -273 L-52 -269 Q-75 -264 -93 -266 Q-78 -258 -50 -263 M13 -265 Q15 -274 24 -273 L52 -269 Q75 -264 93 -266 Q78 -258 50 -263"/>
+      <path d="M-10 -246 Q0 -231 10 -246 L0 -242Z"/>
+      <circle cy="-296" r="2"/>
+    </g>
+  </defs>
+  <circle r="253"/>
+  <circle r="248" stroke-dasharray="2 6"/>
+  <circle r="230" opacity=".6"/>
+  <use href="#corner" transform="rotate(45)"/>
+  <use href="#corner" transform="rotate(135)"/>
+  <use href="#corner" transform="rotate(225)"/>
+  <use href="#corner" transform="rotate(315)"/>
+</svg>

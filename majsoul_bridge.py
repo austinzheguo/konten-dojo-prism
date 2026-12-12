@@ -25,6 +25,8 @@ def paishan_to_wall_ids(ps_str: str) -> List[int]:
     out: List[int] = []
     for i in range(0, 272, 2):
         t = ps_str[i : i + 2]
+        if t[1] not in suit_base or t[0] not in ("1234567" if t[1] == "z" else "0123456789"):
+            raise ValueError("牌山中存在无效牌码")
         num, suit = int(t[0]), t[1]
         if num == 0:
             tid = suit_base[suit] + 16  # red 5 -> offset 0 of tile 5 (16, 52, 88)
@@ -77,11 +79,21 @@ def _find_action_idx_for_ev(obs, ev: dict) -> Optional[Tuple[int, Any]]:
                 return idx, a
         return None
     if et == "dahai":
-        pai = ev["pai"]
+        # RiichiEnv offers one action per physical copy. Choosing the first
+        # matching face can silently change a tsumogiri into a hand discard
+        # (or vice versa), corrupting the visible history for later decisions.
+        drawn = obs.drawn_tile
+        fallback = None
         for idx, a in enumerate(legal):
-            if a.action_type == ActionType.Discard and tid_to_mjai(a.tile) == pai:
+            if a.action_type != ActionType.Discard or tid_to_mjai(a.tile) != ev["pai"]:
+                continue
+            if "tsumogiri" not in ev or (a.tile == drawn) == bool(ev["tsumogiri"]):
                 return idx, a
-        return None
+            if fallback is None:
+                fallback = (idx, a)
+        # The dealer's first discard can be encoded as tedashi even when
+        # the only matching copy was the 14th tile.
+        return fallback
     if et == "chi":
         cons = sorted(ev["consumed"])
         for idx, a in enumerate(legal):
@@ -196,6 +208,16 @@ def _synthesize_wall_from_events(rd: dict) -> List[int]:
                     wall[draw_cursor] = _mjai_to_tid(pai, used)
                     draw_cursor += 1
                     after_kan = False
+
+    # Preserve all ura indicators actually recorded at settlement. They live
+    # under each dora marker and are not exposed in the pre-win observations.
+    uras = rd.get("ura_markers") or next(
+        (ev["ura_markers"] for ev in evs if ev.get("type") == "hora" and ev.get("ura_markers")), []
+    )
+    if len(uras) > len(dora_slots):
+        raise ValueError("牌谱中的里宝牌指示牌数量超限")
+    for slot, indicator in zip(dora_slots, uras):
+        wall[slot - 1] = _mjai_to_tid(indicator, used)
 
     rem = [t for t in range(136) if t not in used]
     rng = random.Random(int(rd.get("idx", 0)) * 1009 + 42)

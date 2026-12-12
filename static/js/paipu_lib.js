@@ -7,6 +7,46 @@ let paipuPendingRefreshOnFocus = false;
 const PRISM_REVIEW_MODEL = "Epsilon-Prism v760";
 const paipuRescoring = new Set();
 
+function currentReplayScores(entry) {
+  return entry.model_tag === PRISM_REVIEW_MODEL && entry.score_version === PRISM_SCORE_VERSION;
+}
+
+function replayScoreLabel(entry) {
+  const score = formatPracticeScore(entry.overall_play);
+  return currentReplayScores(entry) ? score : "旧算法 " + score;
+}
+
+// Old library entries contain each seat's luck score without its label.
+function replayLuckLabel(seat) {
+  const n = seat?.overall_luck;
+  if (!Number.isFinite(n)) return "—";
+  // Same thresholds as board_utils.luck_tag_for, also for pre-Prism archives.
+  const tag = n >= 90 ? "天选" : n >= 75 ? "好调" : n >= 60 ? "平常"
+    : n >= 45 ? "小背" : n >= 30 ? "恶调" : "天谴";
+  return `${n} · ${tag}`;
+}
+
+function renderScorePair(seat, current) {
+  return `<div class="pl-score-pair">
+    <span>操作分 <b>${formatPracticeScore(seat.overall_play)}</b>${current ? "" : "（旧算法）"}</span>
+    <span title="按配牌、摸牌及和牌等情况估算，独立于操作分">运气分 <b>${replayLuckLabel(seat)}</b></span>
+  </div>`;
+}
+
+function renderSeatStats(seat, current) {
+  const pair = renderScorePair(seat, current);
+  if (!current) return pair;
+  const count = Number.isInteger(seat.decisions) ? seat.decisions : 0;
+  return `${pair}<div class="pl-bad-row" style="display:block;line-height:1.7;" title="${PRACTICE_HELP} ${GAP_HELP}">
+    ${count} 手有效决策 · 平均损失 ${formatMeanLoss(seat.mean_loss)}<br>
+    一致率 ${formatPracticeRate(seat.match_rate)} · 妙手率 ${formatPracticeRate(seat.good_rate)} · 恶手率 ${formatPracticeRate(seat.mistake_rate)}
+    <details style="color:#9ec4b6;">
+      <summary style="cursor:pointer;">评分说明</summary>
+      ${GAP_HELP} ${PRACTICE_HELP} 平均损失按原始价值差计算。运气分由道场按配牌、摸牌及和牌等情况估算，不计入操作分。${PRISM_MODE_NOTE}
+    </details>
+  </div>`;
+}
+
 function paipuHtml(value) {
   const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   return String(value ?? "").replace(/[&<>"']/g, ch => entities[ch]);
@@ -61,7 +101,9 @@ async function openImportedReplay(data) {
   setPaipuLibFilter(_isTenhouEntry(entry) ? "tenhou" : "majsoul");
   await refreshPaipuLibrary();
   const label = data.cached ? "已打开本地记录" : "Prism 复盘完成";
-  replayStatus(label + " · 操作分 " + entry.overall_play + " · 恶手 " + entry.bad_count);
+  const pov = entry.seats?.find(s => s.seat === entry.pov_seat);
+  replayStatus(label + " · 操作分 " + replayScoreLabel(entry) + " · 运气分 " + replayLuckLabel(pov)
+    + " · 恶手 " + entry.bad_count);
   const row = Array.from(document.querySelectorAll("#paipuLibList [data-entry-id]"))
     .find(el => el.dataset.entryId === entry.id);
   if (row) {
@@ -178,7 +220,11 @@ async function refreshPaipuLibrary() {
 
 async function rescorePaipuEntry(entryId) {
   const current = paipuLibEntries.find(e => e.id === entryId);
-  if (current?.category !== "majsoul" || current.model_tag === PRISM_REVIEW_MODEL || paipuRescoring.has(entryId)) return;
+  if (current?.category !== "majsoul" || currentReplayScores(current) || paipuRescoring.has(entryId)) return;
+  if (gState?.live_eval && gState.live_eval.score_version !== PRISM_SCORE_VERSION) {
+    showToast("请在对局结束后重启道场，再使用新算法重评");
+    return;
+  }
   paipuRescoring.add(entryId);
   renderPaipuLibrary();
   try {
@@ -409,52 +455,61 @@ function renderPaipuLibrary() {
 
     if (e.category === "majsoul") {
       const scoreModel = e.model_tag || "旧版存档（未标记模型）";
+      const current = currentReplayScores(e);
       const isOpen = paipuLibExpandedId === e.id;
       const seats = e.seats || [];
-      const activeSeat = (paipuLibSeatByEntry[e.id] !== undefined)
-        ? paipuLibSeatByEntry[e.id]
-        : (e.pov_seat || 0);
-      const sObj = seats.find(s => s.seat === activeSeat) || seats[0] || { seat: 0, bads: [], bad_count: 0 };
+      // The list always represents the saved point of view. Seat switches
+      // affect the expanded score and mistake list together.
+      const pov = seats.find(s => s.seat === e.pov_seat) || e;
+      const activeSeat = isOpen ? (paipuLibSeatByEntry[e.id] ?? e.pov_seat) : e.pov_seat;
+      const sObj = seats.find(s => s.seat === activeSeat) || seats[0] || { seat: e.pov_seat ?? 0, bads: [], bad_count: 0 };
       const bads = sObj.bads || [];
       let badsHtml = "";
       if (isOpen) {
-        const rescore = e.model_tag === PRISM_REVIEW_MODEL ? "" : `
+        const rescore = current ? "" : `
           <div class="pl-bad-row" title="当前评分模型 · ${paipuHtml(scoreModel)}">
-            <span aria-live="polite">${busy ? "正在计算四家评分…" : "重评前沿用旧版评分"}</span>
+            <span aria-live="polite">${busy ? "正在计算四家评分…" : "手动重评会更新四家操作分和错题"}</span>
             <button class="pl-mini-btn green" data-action="rescore" ${disabled}
-              title="使用 ${PRISM_REVIEW_MODEL} 更新四家评分和错题">${busy ? "评分中…" : "用 Prism 重新评分"}</button>
+              title="使用 ${PRISM_REVIEW_MODEL} 更新四家评分和错题，保留原始牌谱">${busy ? "评分中…" : "用 Prism 重新评分"}</button>
           </div>`;
         const seatPills = seats.map(s =>
           `<button class="pl-seat-pill ${s.seat === sObj.seat ? "active" : ""}" data-action="seat" data-seat="${Number(s.seat)}">${paipuHtml(s.rank)}位 ${paipuHtml(String(s.name || ("席" + s.seat)).slice(0, 5))}(${paipuHtml(s.bad_count)})</button>`
         ).join("");
         const rows = bads.length
-          ? bads.map((b, bi) => `
+          ? bads.map((b, bi) => {
+            // Only the gap is archived. Its scale is known for tagged Prism records,
+            // even if the older match score used a different aggregation.
+            const prism = e.model_tag === PRISM_REVIEW_MODEL;
+            const rating = candidateRating(b.q_loss, 0, !prism);
+            return `
               <div class="pl-bad-row">
                 <span class="pl-bad-txt" title="${paipuHtml(b.label)} ${paipuHtml(b.turn)}巡：实打 ${paipuHtml(b.actual)} → AI ${paipuHtml(b.best)}">
-                  <b>${paipuHtml(b.label)} ${paipuHtml(b.turn)}巡</b> ${paipuHtml(b.actual)}→${paipuHtml(b.best)} <span style="color:#f87171;" title="存档中该手与首选的评价差">差 ${Number(b.q_loss).toFixed(2)}</span>
+                  <b>${paipuHtml(b.label)} ${paipuHtml(b.turn)}巡</b> ${paipuHtml(b.actual)}→${paipuHtml(b.best)}
                 </span>
+                <span style="color:#f87171;white-space:nowrap;" title="${paipuHtml(rating.tip)}">${prism ? "单手分 " : ""}${paipuHtml(rating.text)}</span>
                 <button class="pl-mini-btn gold" data-action="puzzle" data-seat="${Number(sObj.seat)}" data-index="${bi}" ${disabled}>何切</button>
                 <button class="pl-mini-btn green" data-action="play" data-seat="${Number(sObj.seat)}" data-index="${bi}" ${disabled}>接管</button>
-              </div>`).join("")
-          : `<div style="font-size:11px;color:#7fa699;padding:4px 2px;">该视角本场无恶手</div>`;
+              </div>`;
+          }).join("")
+          : `<div style="font-size:11px;color:#7fa699;padding:4px 2px;">${current && !sObj.decisions ? "该视角暂无可评分的决策" : "该视角本场无恶手"}</div>`;
         const associate = e.converted && (e.report_key || String(e.ms_uuid).startsWith("review-"))
           ? '<button class="pl-mini-btn" data-action="associate" title="在上方粘贴同一局的分享地址，再点这里。仅保存在本机。">' +
             (e.report_key ? "更改关联" : "关联链接") + "</button>" : "";
         const sourceNote = e.converted
           ? '<div class="pl-converted">' + (e.seat_detected ? "" : "未识别视角，请选择座位。") +
             "转换牌谱仅重建已知摸牌，未知牌山由本机补全。" + associate + "</div>" : "";
-        badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${rows}</div>`;
+        badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${renderSeatStats(sObj, current)}${rows}</div>`;
       }
       const isTenhou = _isTenhouEntry(e);
       const isDojo = _isDojoReviewEntry(e);
       const badgeCls = isDojo ? "pl" : (isTenhou ? "th" : "ms");
       const badgeTxt = isDojo ? "全局" : (isTenhou ? "天凤" : "雀魂");
-      const fullTip = `${e.room || badgeTxt} · ${e.rank}位 ${e.score} · 操作 ${e.overall_play} · 恶手 ${e.bad_count} · ${e.time_str || ""} · ${scoreModel}`;
+      const fullTip = `${e.room || badgeTxt} · ${e.rank ?? "—"}位 ${e.score ?? "—"} · 操作 ${replayScoreLabel(e)} · 运气分 ${replayLuckLabel(pov)} · 恶手 ${e.bad_count ?? "—"} · ${e.time_str || ""} · ${scoreModel}`;
       return `<div class="pl-item pl-item-row${paipuCleanMode ? " clean-mode" : ""}" data-entry-id="${paipuHtml(e.id)}">
         <div class="pl-row-main">
           <span class="pl-badge ${badgeCls}">${badgeTxt}</span>
           <span class="pl-row-info" title="${paipuHtml(fullTip)}">
-            ${dtStr ? `<span class="pl-row-date">${dtStr}</span><span class="pl-row-dot">·</span>` : ""}<b>${paipuHtml(e.rank)}位 ${paipuHtml(e.score)}</b><span class="pl-row-dot">·</span><b style="color:#fde68a;">${paipuHtml(e.overall_play)}分</b>
+            ${dtStr ? `<span class="pl-row-date">${dtStr}</span><span class="pl-row-dot">·</span>` : ""}<b>${paipuHtml(e.rank ?? "—")}位 ${paipuHtml(e.score ?? "—")}</b>
           </span>
           <span class="pl-item-btns">
             ${sObj.bad_count > 0 ? `<button class="pl-mini-btn gold" data-action="mistakes" data-seat="${Number(sObj.seat)}" ${disabled}>错题(${paipuHtml(sObj.bad_count)})</button>` : ""}
@@ -462,7 +517,7 @@ function renderPaipuLibrary() {
             ${delBtn}
           </span>
         </div>
-        ${badsHtml}
+        ${isOpen ? badsHtml : renderScorePair(pov, current)}
       </div>`;
     }
 

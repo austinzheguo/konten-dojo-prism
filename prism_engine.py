@@ -21,6 +21,12 @@ DISP_TEMP = 0.002 * SCORE_SCALE
 Q_BEST_MAX = 0.002 * SCORE_SCALE
 Q_BAD_MIN = 0.005 * SCORE_SCALE
 
+
+def is_near_best(gap: float) -> bool:
+    """First choice or strictly below Epsilon reviewer's inaccuracy boundary."""
+    return gap < Q_BEST_MAX
+
+
 # 37 tile names matching libriichi action indices 0..36
 TILE_NAMES_37 = (
     [f"{i}m" for i in range(1, 10)]
@@ -105,6 +111,7 @@ class PlayerView:
         self.quick_eval = quick_eval
         self._selected = None
         self._declaring = False
+        self._reach_tile = None
 
     def _apply(self, raw, capture=False):
         ev = json.loads(raw)
@@ -127,6 +134,8 @@ class PlayerView:
         if kind == "start_kyoku" or self.events:
             self.events.append(raw)
         self._declaring = kind == "reach" and actor == self.seat
+        self._reach_tile = (self._selected.get("pai") if self._declaring and self._selected
+                            and self._selected["type"] == "reach" else None)
         self._selected = None
         self._cap.mask = None
         self._bot.react(raw, can_act=capture and kind == "dahai" and actor != self.seat)
@@ -243,7 +252,8 @@ def mjai_to_label(mj: dict, fallback_idx: int = 45) -> str:
         return f"吃 {TILE_CN.get(p, p)} ({c_str})" if c_str else f"吃 {TILE_CN.get(p, p)}"
     if t == "pon":
         p = mj.get("pai", "")
-        return f"碰 {TILE_CN.get(p, p)} ({p})" if p else "碰"
+        used = "".join(mj.get("consumed", [])) or p
+        return f"碰 {TILE_CN.get(p, p)} ({used})" if p else "碰"
     if t == "daiminkan":
         p = mj.get("pai", "")
         return f"大明杠 {TILE_CN.get(p, p)} ({p})" if p else "大明杠"
@@ -428,11 +438,12 @@ def _candidates(state, raw_moves, legal=None):
             elif not any(sorted(tile136_to_mjai(t) for t in a.consume_tiles) ==
                          sorted(move["consumed"]) for a in options):
                 continue
-        # Represent alternative riichi discards separately, collapse physically
-        # duplicate draws, and keep the best concrete red-five / kan variant.
-        key = 100 + TILE_NAMES_37.index(move["pai"]) if idx == 37 else idx
+        # Merge only equivalent discards (tsumogiri vs tedashi). A call
+        # using a red five or a different kan is a distinct decision.
+        action = 100 + TILE_NAMES_37.index(move["pai"]) if idx == 37 else idx
+        key = (action, move["type"], move.get("pai"), tuple(sorted(move.get("consumed", ()))))
         if key not in moves or moves[key]["value"] < score:
-            moves[key] = {"idx": key, "mjai": move, "value": score, "q": score * SCORE_SCALE}
+            moves[key] = {"idx": action, "mjai": move, "value": score, "q": score * SCORE_SCALE}
     if not moves:
         raise ValueError(f"Prism has no matching action for seat {state.seat}: "
                          f"legal={allowed}, declaring={state._declaring}")
@@ -488,7 +499,12 @@ class PrismModel:
         for item, raw in zip(items, self.worker.predict(rows), strict=True):
             state, actor, difficulty, *rest = item
             cands = _candidates(state, raw, rest[0] if rest else None)
-            chosen = _choose(cands, difficulty)
+            # RiichiEnv asks for the discard separately. Keep the bot's sampled
+            # declaration/discard pair when following up at a lower difficulty.
+            follow = getattr(state, "_reach_tile", None)
+            chosen = next((c for c in cands if follow and c["mjai"].get("pai") == follow), None)
+            if chosen is None:
+                chosen = _choose(cands, difficulty)
             idx = _slot(chosen)
             mj = chosen["mjai"]
             state._selected = mj
@@ -584,7 +600,14 @@ def match_idx_to_legal(
     """Direct O(len(legal)) integer action matching (zero string allocation on hot path)."""
     if state is not None and state._selected and _action_id(state._selected) == chosen_idx:
         selected = state._selected
-        if chosen_idx in (38, 39, 40, 41, 42):
+        if 0 <= chosen_idx <= 36 and obs is not None and "tsumogiri" in selected:
+            for act in legal:
+                if (riichienv_action_to_idx(act) == chosen_idx and
+                        (act.tile == obs.drawn_tile) == selected["tsumogiri"]):
+                    return act
+        if chosen_idx == 42 and kan_tile_idx is None:
+            kan_tile_idx = TILE_NAMES_37.index(selected.get("pai") or selected["consumed"][0])
+        if chosen_idx in (38, 39, 40, 41):
             consumed = sorted(selected.get("consumed", []))
             for act in legal:
                 if (riichienv_action_to_idx(act) == chosen_idx and

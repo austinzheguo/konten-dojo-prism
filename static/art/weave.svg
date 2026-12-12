@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="156" height="156" viewBox="0 0 156 156">
+  <filter id="nap" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+    <feTurbulence baseFrequency=".55 .9" numOctaves="3" stitchTiles="stitch" seed="16"/>
+    <feColorMatrix type="saturate" values="0"/>
+  </filter>
+  <rect width="156" height="156" filter="url(#nap)"/>
+</svg>

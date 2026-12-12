@@ -23,7 +23,7 @@ Suppose you declared riichi in the final hand and now wonder whether staying sil
 ### What changed in Prism
 
 - **Seat-specific decisions.** Each evaluation hides the other players’ hands and draws as well as the future wall. A riichi declaration and its discard are evaluated together. Red and regular fives remain distinct.
-- **Selective rescoring.** Open 牌谱 → 详情 → 用 Prism 重新评分 to update all four seats and practice mistakes for a saved game. Existing ratings stay intact until you rescore. Games already scored with v760 have no rescore button.
+- **Selective rescoring.** Open 牌谱 → 详情 → 用 Prism 重新评分 to rescore a game reviewed with an older model or an earlier Prism scoring method. This updates all four seats and the practice list while preserving the original replay. Other games keep their previous scores.
 - **Batched reviews.** A persistent Java process evaluates multiple decisions from each hand together. The included tests compare candidate actions and scores against the official CPU implementation.
 
 ## Windows setup
@@ -79,15 +79,26 @@ Prism scores games locally. Git ignores the `replays/` folder. Check exported fi
 
 ## Read the scores
 
-The displayed gap is **200 times the difference between Prism’s top score and the candidate score**. A raw difference of 0.003 appears as 0.60. Smaller gaps mean the model considers the moves closer.
+In `4.3.0`, the `prism-v2` scoring method counts only eligible decisions. For each position, **g = 200 × (raw value of Prism’s top choice − raw value of the move played)**. A raw difference of 0.003 gives a gap of 0.60, graded as room for improvement.
 
-| Gap | Practice label |
+| Gap g | Practice label |
 | --- | --- |
-| ≤ 0.40 | 妙手 · Excellent |
-| > 0.40 and < 1.00 | 本手 · Reasonable |
-| ≥ 1.00 | 恶手 · Review this move |
+| g = 0 | 妙手 · Exact match |
+| 0 < g < 0.40 | 妙手 · Near match |
+| 0.40 ≤ g < 1.00 | 可改进 · Room for improvement |
+| g ≥ 1.00 | 恶手 · Major mistake |
 
-Win rates and point estimates come from simulated continuations. A score gap cannot be converted directly into a probability. Avoid comparing overall grades across engines. The model targets four-player Tenhou South games, so consider placement incentives when reviewing shorter games or different scoring rules.
+Reviews show the mean raw loss without clipping and the exact match rate. Only decisions with `g = 0` count as exact matches. The dojo averages g across all eligible decisions, then computes **操作分** as `100 / (1 + mean(g))`, equivalent to `100 / (1 + mean raw loss / 0.005)`. Lower mean loss gives a higher score. A mean raw loss of 0.005 gives 50.0 points. Scores are displayed to one decimal place. The field stays blank when there are no eligible decisions.
+
+Use the score for practice. It cannot predict rank or win rate. Before comparing games, rescore older model results and earlier Prism reviews with `prism-v2`. Win rates and point estimates come from simulated continuations. The model targets four-player Tenhou South games, so consider placement incentives under other rules.
+
+**Mistake review** defaults to 单手分, a score the dojo calculates as `100 / (1 + g)` using the unrounded gap. The model supplies no percentage here. Switch to 评价差 (gap) or 相对权重 (relative weight). The latter normalizes weights of `exp(-g / 0.4)` over the displayed options. It changes with the option set and cannot predict win rate.
+
+**Simulations** count only settled hands. 收支 averages the change in points from the puzzle position to settlement, including honba and riichi sticks. 和 and 铳 show the shares of settled hands won and dealt into. 打点 averages winning hand values including ippatsu and ura-dora, excluding honba and riichi sticks. It shows “—” if there are no wins.
+
+**Player view (实战视角)** is the default in 4.3.0. The dojo reconstructs hidden hands and the unseen wall from your hand, public actions and visible indicators. It approximates hand development using the turn count and requires tenpai after riichi. Each candidate starts from the same sampled positions. All seats then follow Prism’s top choices. Expand the sample count for the standard error of net points and 95% Wilson intervals for wins and deal-ins. These measure sampling variation only. Opponent hands and play remain approximations.
+
+**Recorded hands (原局手牌)** keeps the three opponents’ hands fixed and shuffles the unseen wall. Click 精算原局手牌 for this hindsight comparison. Both modes stop at the end of the hand and leave your score and takeover settings unchanged. In free choice, use 精算 to include a move missing from the preview.
 
 ## Check the installation
 

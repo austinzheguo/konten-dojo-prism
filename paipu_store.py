@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from prism_scoring import REPORT_FIELDS
 
 BASE_DIR = Path(__file__).resolve().parent
 REPLAYS_DIR = BASE_DIR / "replays"
@@ -76,7 +77,7 @@ def _compact_seats(seats):
                         "turn": b.get("turn", 0),
                         "actual": b.get("actual_label") or "",
                         "best": b.get("best_label") or "",
-                        "q_loss": b.get("q_loss", 0),
+                        "q_loss": b.get("q_loss"),
                         "actual_idx": b.get("actual_idx"),
                     })
         compact_seats.append({
@@ -84,8 +85,9 @@ def _compact_seats(seats):
             "name": str(s.get("name") or ""),
             "rank": int(s.get("rank", 1)),
             "score": int(s.get("score", 25000)),
-            "overall_play": int(s.get("overall_play", 0)),
-            "overall_luck": int(s.get("overall_luck", 50)),
+            "overall_play": s.get("overall_play"),
+            **{key: s[key] for key in REPORT_FIELDS if key in s},
+            "overall_luck": s.get("overall_luck"),
             "bad_count": len(bads_flat),
             "bads": bads_flat,
         })
@@ -102,6 +104,7 @@ def update_analysis(original: dict, review_res: dict) -> dict:
         if entry != original:
             raise ValueError("牌谱在评分期间已变更，请刷新后重试")
         entry.update(seats=seats, model_tag=review_res["model_tag"],
+                     score_version=review_res.get("score_version"),
                      overall_play=pov["overall_play"], bad_count=pov["bad_count"])
         _save_index_unlocked(entries)
         return entry
@@ -143,10 +146,10 @@ def archive_majsoul(raw_bytes: bytes, review_res: dict, source_uuid: str = "", s
     src = "tenhou" if (source == "tenhou" or is_xml or str(review_res.get("room") or "").startswith("天凤")) else "majsoul"
     room = str(review_res.get("room") or ("天凤" if src == "tenhou" else "雀魂")).strip()
     rank = int(pov_data.get("rank", 1))
-    play_sc = int(pov_data.get("overall_play", 0))
+    play_sc = pov_data.get("overall_play")
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     ext = ".mjlog" if is_xml else ".json"
-    fname = f"{ts}_{_safe_name(room, 10)}_{rank}位_操作{play_sc}_{short_id}{ext}"
+    fname = f"{ts}_{_safe_name(room, 10)}_{rank}位_操作{play_sc if play_sc is not None else '无'}_{short_id}{ext}"
     rel_path = f"majsoul/{fname}"
 
     entry_id = f"ms_{short_id}_{uuid.uuid4().hex[:6]}"
@@ -187,6 +190,7 @@ def archive_majsoul(raw_bytes: bytes, review_res: dict, source_uuid: str = "", s
             "overall_play": play_sc,
             "bad_count": int(pov_data.get("bad_moves", 0)),
             "model_tag": review_res.get("model_tag"),
+            "score_version": review_res.get("score_version"),
             "seats": _compact_seats(seats),
         }
         if isinstance(parsed.get("dojo_majsoul"), dict):

@@ -9,7 +9,6 @@
   强制对比候选切牌并打完本局，输出和了率、自摸数、放铳率、立直率、和牌均点、局均净点与 t 检验结论。
 
 用法示例：
-  python sim_turn.py 牌谱.json --round 7 --turn 1
   python sim_turn.py 牌谱.json --round 7 --turn 1 --tiles 3m 6z --trials 500 --ai master
 """
 
@@ -149,6 +148,11 @@ def run_paired_simulation(
     if len(snap["hand_mjai"]) != 14:
         raise ValueError(f"当前巡目手牌不是 14 张门清手牌（实际 {len(snap['hand_mjai'])} 张），暂不支持副露中途直接切牌模拟")
 
+    if not choices_mjai or any(t not in snap["hand_mjai"] for t in choices_mjai):
+        raise ValueError("待比较的切牌必须在手牌中，赤五与普通五需分别指定")
+    if trials < 1 or len(set(choices_mjai)) != len(choices_mjai):
+        raise ValueError("请使用正数模拟组数及互不重复的候选牌")
+
     pov = snap["pov"]
     rot_scores = [snap["scores"][(pov + i) % 4] for i in range(4)]
     hand_tids, dora_tid = mjai_hand_to_tids136(snap["hand_mjai"], snap["dora_marker"])
@@ -193,6 +197,8 @@ def run_paired_simulation(
             evs0 = list(obs_map[0].new_events())
             sts[0].update_events(evs0, encode_last=False)
             act0 = match_idx_to_legal(obs_map[0].legal_actions(), idx37, obs=obs_map[0], state=sts[0], actor=0)
+            if act0.tile is None or tile136_to_mjai(act0.tile) != choice_mj:
+                raise ValueError("当前局面无法切出指定的牌")
             obs_map = env.step({0: act0})
             envs.append(env)
             obs_maps.append(obs_map)
@@ -257,6 +263,7 @@ def run_paired_simulation(
         return rows
 
     diff_label = DIFFICULTY_PRESETS.get(difficulty, {}).get("short", difficulty)
+    print("简化模拟会把所选手牌设为庄家起手，之前的牌河和对手行为不参与计算。复现原局面请使用道场的牌谱接管。")
     print(f"=== 同牌山配对蒙特卡洛验算 ({trials} 组 · 全员 {diff_label} AI) ===")
     print(f"局面: R{snap['round_idx']:02d} {snap['label']} T{snap['turn']:02d} | 宝牌指示: {snap['dora_marker']} | 手牌: {' '.join(snap['hand_mjai'])}")
     print(f"对比切牌: {' vs '.join(choices_mjai)}\n")

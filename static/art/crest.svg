@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100">
+  <g fill="#fff0b2">
+    <path id="petal" d="M0 -4 Q-23 -23 -7 -40 L0 -34 L7 -40 Q23 -23 0 -4 M0 -7 Q4 -22 0 -26 Q-4 -22 0 -7" fill-rule="evenodd"/>
+    <use href="#petal" transform="rotate(72)"/>
+    <use href="#petal" transform="rotate(144)"/>
+    <use href="#petal" transform="rotate(216)"/>
+    <use href="#petal" transform="rotate(288)"/>
+    <circle r="5"/>
+    <circle r="46" fill="none" stroke="#fff0b2" stroke-width="2"/>
+  </g>
+</svg>

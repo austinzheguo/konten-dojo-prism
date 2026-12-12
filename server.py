@@ -1,5 +1,7 @@
 import base64
 from collections import OrderedDict
+from contextlib import asynccontextmanager
+from copy import deepcopy
 import gzip
 import hashlib
 import json
@@ -15,13 +17,13 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 import riichienv
 
 from board_utils import (
@@ -29,9 +31,7 @@ from board_utils import (
     compute_hand_shanten_waits,
     compute_kyoku_luck,
     compute_macro_play_bonus,
-    compute_play_score,
     compute_ron_tiles,
-    decision_leverage_weight,
     dora_from_marker,
     extract_hidden_hands,
     find_legal_idx,
@@ -40,11 +40,10 @@ from board_utils import (
     sort_tile_key,
 )
 from intent_analyzer import compute_discard_ukeire, count_visible_tiles
+from prism_scoring import SCORE_VERSION, DecisionStats, grade_decision
 from prism_engine import (
     DIFFICULTY_PRESETS,
     PrismModel,
-    Q_BAD_MIN,
-    Q_BEST_MAX,
     TILE_NAMES_37,
     PlayerView,
     action_idx_to_label,
@@ -57,21 +56,16 @@ from majsoul_bridge import build_majsoul_replay_spec
 import paipu_store
 import majsoul_fetch
 import mjai_report
-from puzzle_gen import PuzzleBank, get_puzzle_bank
+from puzzle_gen import PuzzleBank, get_puzzle_bank, shutdown_puzzle_bank
 from review_paipu import evaluate_all_seats, load_paipu_bytes, round_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.3.0"
 
 
 def _normalize_diffs(diffs: List[str]) -> List[str]:
     return [d if d in DIFFICULTY_PRESETS else "saint" for d in (list(diffs) + ["saint", "saint", "saint"])[:3]]
-
-
-def compute_q_rating(q_loss_sum: float, weight_sum: float) -> int:
-    """Unified 0..100 Epsilon-Prism v760 Q-loss rating shared with review_paipu."""
-    return compute_play_score(q_loss_sum, weight_sum)
 
 
 _ACTION_KIND_MAP = {
@@ -126,8 +120,8 @@ class GameSession:
         self.human_stats = {"rounds": 0, "wins": 0, "tsumos": 0, "deal_ins": 0, "riichis": 0, "calls": 0}
         self._round_flags = {"riichi": False, "call": False}
         self._round_eval = self._make_empty_round_eval()
-        self._human_match_eval = {"decisions": 0, "top1_hits": 0, "bad_moves": 0, "q_loss_sum": 0.0, "weight_sum": 0.0, "recent": []}
-        self._match_eval = [{"play": [], "luck": []} for _ in range(4)]
+        self._recent_grades = []
+        self._match_eval = [{"play": DecisionStats(), "luck": []} for _ in range(4)]
         self._undo_stack: List[dict] = []
         self._match_uid: str = f"dojo_{self.seed}_{uuid.uuid4().hex[:6]}"
         self._full_review_cache: Optional[dict] = None
@@ -169,74 +163,88 @@ class GameSession:
 
     @staticmethod
     def _make_empty_round_eval():
-        return {
-            "decisions": [0, 0, 0, 0],
-            "top1_hits": [0, 0, 0, 0],
-            "q_loss_sum": [0.0, 0.0, 0.0, 0.0],
-            "weight_sum": [0.0, 0.0, 0.0, 0.0],
-            "human_worst": None,
-        }
+        return {"stats": [DecisionStats() for _ in range(4)], "human_worst": None, "reach": {}}
 
-    def _record_eval(self, seat: int, res: dict, chosen_idx: int):
-        if res.get("num_legal", 0) <= 1:
-            return
-        q_all = res["q_all"]
-        mask = res["mask"]
-        best_q = res["best_q"]
-        if 0 <= chosen_idx < len(q_all) and mask[chosen_idx]:
-            chosen_q = float(q_all[chosen_idx])
-        else:
-            chosen_q = best_q
-        q_loss = max(0.0, best_q - chosen_q)
-        capped_loss = min(q_loss, 2.2)
-        w = decision_leverage_weight(q_all, mask, res.get("num_legal", 0))
-        is_best = (chosen_idx == res["greedy_idx"] or q_loss <= Q_BEST_MAX)
-        is_bad = (q_loss >= Q_BAD_MIN)
+    def _record_eval(self, seat, res, chosen_idx, move=None):
         ev = self._round_eval
-        ev["decisions"][seat] += 1
-        if is_best:
-            ev["top1_hits"][seat] += 1
-        ev["q_loss_sum"][seat] += capped_loss * w
-        ev["weight_sum"][seat] += w
+        if chosen_idx == 37:
+            # Declaration and the following discard are one Prism action.
+            if res is not None:
+                ev["reach"][seat] = res
+            return
+        pending = ev["reach"].pop(seat, None)
+        if pending is not None and 0 <= chosen_idx < 37:
+            res, chosen_idx = pending, 100 + chosen_idx
+        if res is None:
+            return
+        turn = max(1, int(self.states[seat].at_turn))
+        decision = grade_decision(res, chosen_idx, turn, "live", move)
+        if decision is None:
+            return
+        ev["stats"][seat].add(decision)
+        self._match_eval[seat]["play"].add(decision)
         if seat == self.human_seat:
-            hme = self._human_match_eval
-            hme["decisions"] += 1
-            if is_best:
-                hme["top1_hits"] += 1
-            if is_bad:
-                hme["bad_moves"] += 1
-            hme["q_loss_sum"] += capped_loss * w
-            hme["weight_sum"] += w
-            hme["recent"].append("ok" if is_best else ("bad" if is_bad else "mid"))
-            if len(hme["recent"]) > 10:
-                del hme["recent"][:-10]
+            self._recent_grades.append("ok" if decision["is_best"] else "bad" if decision["is_bad"] else "mid")
+            del self._recent_grades[:-10]
+            prev = ev["human_worst"]
+            if decision["is_bad"] and (prev is None or decision["q_loss"] > prev["q_loss"]):
+                ev["human_worst"] = {
+                    "turn": turn, "you": decision["actual_label"],
+                    "prism": decision["best_label"], "q_loss": decision["q_loss"],
+                }
 
-            if is_bad:
-                h = self.human_seat
-                turn_num = max(1, int(self.states[h].at_turn))
-                prev = ev["human_worst"]
-                if prev is None or q_loss > prev["q_loss"]:
-                    ev["human_worst"] = {
-                        "turn": turn_num,
-                        "you": action_idx_to_label(chosen_idx, self.states[h]),
-                        "prism": res["top"][0]["label"],
-                        "q_loss": round(q_loss, 2),
-                    }
+    def _play_step(self, human_action=None):
+        """Execute a simultaneous tick, then score actions that actually stood."""
+        actions, results = {}, {}
+        for p, obs in self.obs_map.items():
+            legal = obs.legal_actions()
+            if len(legal) == 1:
+                actions[p] = legal[0]
+                continue
+            if p in self._round_eval["reach"]:
+                # The initial evaluation already contains all riichi discards.
+                if p == self.human_seat:
+                    actions[p] = human_action
+                    continue
+                move = self._round_eval["reach"][p]["mjai"]
+                idx = TILE_NAMES_37.index(move["pai"])
+                if any(riichienv_action_to_idx(a) == idx for a in legal):
+                    self.states[p]._selected = dict(move, type="dahai")
+                    actions[p] = match_idx_to_legal(legal, idx, obs=obs, state=self.states[p], actor=p)
+                    continue
+            difficulty = "konten" if p == self.human_seat else self.difficulties[p]
+            result = self.model.evaluate_state(self.states[p], p, difficulty, legal)
+            results[p] = result
+            actions[p] = human_action if p == self.human_seat else match_idx_to_legal(
+                legal, result["chosen_idx"], result["kan_tile_idx"], obs, self.states[p], p)
+        before = len(self.env.mjai_log)
+        self._step_env(actions)
+        events = self.env.mjai_log[before:]
+        for p, action in actions.items():
+            res = results.get(p)
+            if res is None and p not in self._round_eval["reach"]:
+                continue
+            idx = riichienv_action_to_idx(action)
+            # A higher-priority call may make the response unobservable on replay.
+            if idx in (38, 39, 40, 41, 42, 45) and res and not res["mask"][43]:
+                if any(e["type"] in ("hora", "pon", "daiminkan") and e.get("actor") != p
+                       for e in events):
+                    continue
+            move = None
+            if 38 <= idx <= 42:
+                move = next((e for e in events if e.get("actor") == p and
+                             e["type"] in ("pon", "chi", "daiminkan", "ankan", "kakan")), None)
+                if move is None:
+                    continue
+            self._record_eval(p, res, idx, move)
+        self._sync_all_present()
+        return events
 
     def _compute_round_ratings(self, kyoku_slice: List[dict], snap: dict, hora_evs: List[dict], total_deltas: List[int], ura_markers: List[str]) -> dict:
         ev = self._round_eval
-        play_scores = []
-        match_rates = []
-        decisions = list(ev["decisions"])
-        for s in range(4):
-            d = ev["decisions"][s]
-            if d == 0:
-                play_scores.append(80)
-                match_rates.append(None)
-            else:
-                mr = ev["top1_hits"][s] / d
-                play_scores.append(compute_q_rating(ev["q_loss_sum"][s], ev["weight_sum"][s]))
-                match_rates.append(round(100.0 * mr, 0))
+        play_scores = [stats.score for stats in ev["stats"]]
+        match_rates = [stats.report()["match_rate"] for stats in ev["stats"]]
+        decisions = [stats.decisions for stats in ev["stats"]]
 
         # Compute 5-dimension Process Luck Score v2 (10..99) + initial shanten per player
         init_shantens = [3, 3, 3, 3]
@@ -248,7 +256,6 @@ class GameSession:
             sc_int = lk["score"]
             luck_scores.append(sc_int)
             luck_tags.append(lk["tag"])
-            self._match_eval[s]["play"].append(play_scores[s])
             self._match_eval[s]["luck"].append(sc_int)
 
         order = self._ui_order()
@@ -303,18 +310,9 @@ class GameSession:
             "step_count": len(self.replay_steps),
             "human_stats": dict(self.human_stats),
             "round_flags": dict(self._round_flags),
-            "round_eval": {
-                "decisions": list(ev["decisions"]),
-                "top1_hits": list(ev["top1_hits"]),
-                "q_loss_sum": list(ev["q_loss_sum"]),
-                "weight_sum": list(ev["weight_sum"]),
-                "human_worst": dict(ev["human_worst"]) if ev["human_worst"] else None,
-            },
-            "human_match_eval": {
-                **self._human_match_eval,
-                "recent": list(self._human_match_eval["recent"]),
-            },
-            "match_eval": [{"play": list(m["play"]), "luck": list(m["luck"])} for m in self._match_eval],
+            "round_eval": deepcopy(ev),
+            "recent_grades": list(self._recent_grades),
+            "match_eval": deepcopy(self._match_eval),
         })
 
     def undo_last_human_action(self):
@@ -334,7 +332,7 @@ class GameSession:
             self.human_stats = snap["human_stats"]
             self._round_flags = snap["round_flags"]
             self._round_eval = snap["round_eval"]
-            self._human_match_eval = snap["human_match_eval"]
+            self._recent_grades = snap["recent_grades"]
             self._match_eval = snap["match_eval"]
             return self.get_ui_state()
 
@@ -493,23 +491,7 @@ class GameSession:
         safety = 0
         while self._needs_bot_step() and safety < 16:
             safety += 1
-            log_before = len(self.env.mjai_log)
-            actions = {}
-            if h in self.obs_map and self._is_human_auto_riichi_tsumogiri():
-                actions[h] = self.obs_map[h].legal_actions()[0]
-            for p, obs in self.obs_map.items():
-                if p == h:
-                    continue
-                legal_p = obs.legal_actions()
-                if len(legal_p) == 1:
-                    actions[p] = legal_p[0]
-                    continue
-                res = self.model.evaluate_state(self.states[p], p, self.difficulties[p], legal_p)
-                self._record_eval(p, res, res["chosen_idx"])
-                actions[p] = match_idx_to_legal(legal_p, res["chosen_idx"], obs=obs, state=self.states[p], actor=p)
-            self._step_env(actions)
-            self._sync_all_present()
-            new_evs = self.env.mjai_log[log_before:]
+            new_evs = self._play_step()
             ended = self._process_new_log_events()
             if ended:
                 break
@@ -539,26 +521,7 @@ class GameSession:
 
             self._push_undo_snapshot()
             self.last_hint = None
-            chosen_act = legal_h[action_idx]
-            if len(legal_h) > 1:
-                human_res = self.model.evaluate_state(self.states[h], h, "konten", legal_h)
-                human_idx = riichienv_action_to_idx(chosen_act)
-                self._record_eval(h, human_res, human_idx)
-            actions = {h: chosen_act}
-            # Also get actions for any bots reacting simultaneously (e.g. concurrent Ron/Pon/Chi)
-            for p, obs in self.obs_map.items():
-                if p == h:
-                    continue
-                legal_p = obs.legal_actions()
-                if len(legal_p) == 1:
-                    actions[p] = legal_p[0]
-                    continue
-                res = self.model.evaluate_state(self.states[p], p, self.difficulties[p], legal_p)
-                self._record_eval(p, res, res["chosen_idx"])
-                actions[p] = match_idx_to_legal(legal_p, res["chosen_idx"], obs=obs, state=self.states[p], actor=p)
-
-            self._step_env(actions)
-            self._sync_all_present()
+            self._play_step(legal_h[action_idx])
             self._process_new_log_events()
             return self.get_ui_state()
 
@@ -637,22 +600,20 @@ class GameSession:
         shanten, waits = compute_hand_shanten_waits(list(self.env.hands[h]), self.states[h])
 
         # 1) Live unified Epsilon-Prism v760 Q-loss rating & stats for right sidebar
-        d_h = self._round_eval["decisions"][h]
-        cur_play_score = compute_q_rating(self._round_eval["q_loss_sum"][h], self._round_eval["weight_sum"][h]) if d_h > 0 else None
-        hme = self._human_match_eval
-        m_dec = hme["decisions"]
-        match_play_score = compute_q_rating(hme["q_loss_sum"], hme["weight_sum"]) if m_dec > 0 else None
-        my_score = snap["scores"][h]
-        cur_rank = 1 + sum(1 for s in range(4) if s != h and snap["scores"][s] > my_score)
+        current = self._round_eval["stats"][h]
+        match = self._match_eval[h]["play"]
         live_eval = {
-            "round_play_score": cur_play_score,
-            "round_decisions": d_h,
-            "match_play_score": match_play_score,
-            "match_decisions": m_dec,
-            "match_hits": hme["top1_hits"],
-            "match_bad": hme["bad_moves"],
-            "recent_10": list(hme["recent"]),
-            "current_rank": cur_rank,
+            "score_version": SCORE_VERSION,
+            "round_play_score": current.score,
+            "round_decisions": current.decisions,
+            "match_play_score": match.score,
+            "match_decisions": match.decisions,
+            "match_hits": match.matched,
+            "match_good": match.good,
+            "match_mean_loss": match.report()["mean_loss"],
+            "match_bad": match.bad,
+            "recent_10": list(self._recent_grades),
+            "current_rank": rot["seat_ranks"][0],
             "human_stats": dict(self.human_stats),
         }
 
@@ -711,16 +672,16 @@ class GameSession:
             standings = []
             for s in range(4):
                 g_luck = aggregate_game_luck(self._match_eval[s]["luck"])
-                base_p = sum(self._match_eval[s]["play"]) / max(1, len(self._match_eval[s]["play"]))
+                base_p = self._match_eval[s]["play"].score
                 d_ins = self.human_stats["deal_ins"] if s == h else 0
-                mb, mtag = compute_macro_play_bonus(g_luck, rks[s], sc[s], d_ins)
+                _, mtag = compute_macro_play_bonus(g_luck, rks[s], sc[s], d_ins)
                 standings.append({
                     "seat": (s - h) % 4,
                     "name": self.names[s],
                     "difficulty": self.difficulties[s],
                     "score": sc[s],
                     "rank": rks[s],
-                    "avg_play": round(max(0.0, min(100.0, base_p + mb)), 1),
+                    "avg_play": base_p,
                     "avg_luck": g_luck,
                     "macro_tag": mtag,
                 })
@@ -740,6 +701,7 @@ class GameSession:
             "presets": DIFFICULTY_PRESETS,
             "names": [self.names[s] for s in order],
             "seat_winds": rot["seat_winds"],
+            "seat_ranks": rot["seat_ranks"],
             "round_label": rot["round_label"],
             "honba": rot["honba"],
             "kyotaku": rot["kyotaku"],
@@ -876,7 +838,15 @@ class GameSession:
         }
 
 
-app = FastAPI(title="魂天道场 · Prism · 本地日麻决策与实战训练台")
+@asynccontextmanager
+async def _lifespan(app):
+    try:
+        yield
+    finally:
+        shutdown_puzzle_bank()
+
+
+app = FastAPI(title="魂天道场 · Prism · 本地日麻决策与实战训练台", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -998,6 +968,8 @@ class DeepAnalysisReq(BaseModel):
     replay: Optional[dict] = None
     ranked: Optional[List[dict]] = None
     n_rollouts: Optional[int] = None
+    picked_option_key: Optional[StrictInt] = None
+    perspective: Literal["public", "original"] = "public"
 
 
 _import_lock = threading.Lock()
@@ -1105,7 +1077,10 @@ def api_set_difficulty(req: DiffReq):
 
 @app.post("/api/puzzle")
 def api_puzzle(req: PuzzleReq):
-    return get_puzzle_bank().get_puzzle(req.stage, req.num_choices)
+    try:
+        return get_puzzle_bank().get_puzzle(req.stage, req.num_choices)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/puzzle_analysis/{puzzle_id}")
@@ -1121,14 +1096,16 @@ def api_puzzle_deep_analysis(req: DeepAnalysisReq):
             replay=req.replay,
             ranked=req.ranked,
             n_rollouts=req.n_rollouts,
+            picked_option_key=req.picked_option_key,
+            perspective=req.perspective,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/puzzle_cancel_analysis")
-def api_puzzle_cancel_analysis():
-    return get_puzzle_bank().cancel_active_analysis()
+def api_puzzle_cancel_analysis(analysis_id: Optional[str] = None):
+    return get_puzzle_bank().cancel_active_analysis(analysis_id=analysis_id)
 
 
 @app.post("/api/import_game")
