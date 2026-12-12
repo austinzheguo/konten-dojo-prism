@@ -72,6 +72,31 @@ async function openImportedReplay(data) {
   }
 }
 
+async function associateReport(entryId) {
+  const input = document.getElementById("plUrlInput");
+  if (input.disabled) return;
+  const link = input.value.trim();
+  if (!/paipu=/i.test(link)) {
+    input.focus();
+    replayStatus("请在上方粘贴同一局的雀魂链接，然后点报告内的「关联链接」。只修改本地索引。");
+    return;
+  }
+  setReplayBusy(true);
+  try {
+    const result = await replayRequest("/api/paipu/associate_report", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entry_id: entryId, url: link }),
+    });
+    input.value = "";
+    await openImportedReplay(result);
+    replayStatus("已关联本机存档。再次粘贴同一雀魂链接即可直接打开。");
+  } catch (e) {
+    replayStatus(e.message || "未能关联链接", true);
+  } finally {
+    setReplayBusy(false);
+  }
+}
+
 async function importReportFile(file) {
   if (document.getElementById("plUrlBtn").disabled) return;
   onMainModeChange("paipu");
@@ -188,6 +213,7 @@ function handlePaipuClick(event) {
     case "expand": return togglePaipuExpand(entryId);
     case "seat": return setPaipuSeat(entryId, Number(seat));
     case "rescore": return rescorePaipuEntry(entryId);
+    case "associate": return associateReport(entryId);
     case "delete": return deletePaipuEntry(entryId);
     case "mistakes":
     case "play":
@@ -411,9 +437,12 @@ function renderPaipuLibrary() {
                 <button class="pl-mini-btn green" data-action="play" data-seat="${Number(sObj.seat)}" data-index="${bi}" ${disabled}>接管</button>
               </div>`).join("")
           : `<div style="font-size:11px;color:#7fa699;padding:4px 2px;">该视角本场无恶手</div>`;
+        const associate = e.converted && (e.report_key || String(e.ms_uuid).startsWith("review-"))
+          ? '<button class="pl-mini-btn" data-action="associate" title="在上方粘贴同一局的分享地址，再点这里。仅保存在本机。">' +
+            (e.report_key ? "更改关联" : "关联链接") + "</button>" : "";
         const sourceNote = e.converted
           ? '<div class="pl-converted">' + (e.seat_detected ? "" : "未识别视角，请选择座位。") +
-            "转换牌谱仅重建已知摸牌，未知牌山由本机补全。</div>" : "";
+            "转换牌谱仅重建已知摸牌，未知牌山由本机补全。" + associate + "</div>" : "";
         badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${rows}</div>`;
       }
       const isTenhou = _isTenhouEntry(e);

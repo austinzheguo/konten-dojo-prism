@@ -107,6 +107,24 @@ def update_analysis(original: dict, review_res: dict) -> dict:
         return entry
 
 
+def associate_report(entry_id: str, game_id: str) -> dict:
+    """Associate one ID-less local report without changing the replay or its scores."""
+    with _lock:
+        entries = _load_index_unlocked()
+        target = next((e for e in entries if e["id"] == entry_id), None)
+        if not target or not target.get("converted") or target.get("category") != "majsoul":
+            raise ValueError("未找到可关联的报告。")
+        key = target.get("report_key") or target.get("ms_uuid") or ""
+        if not re.fullmatch(r"review-[0-9a-f]{64}", key):
+            raise ValueError("该牌谱已有来源编号，无需关联。")
+        if any(e is not target and e.get("ms_uuid") == game_id for e in entries):
+            raise ValueError("此对局已在牌谱库，未修改任何记录。")
+        target["report_key"] = key
+        target["ms_uuid"] = game_id
+        _save_index_unlocked(entries)
+        return target
+
+
 def archive_majsoul(raw_bytes: bytes, review_res: dict, source_uuid: str = "", source: str = "majsoul") -> dict:
     """Auto-archive a reviewed Majsoul or Tenhou replay into `replays/majsoul/` (deduplicated by uuid)."""
     _ensure_dirs()

@@ -117,6 +117,23 @@ class PaipuImportTests(unittest.TestCase):
         self.score.assert_called_once()
         self.open.assert_called_once()
 
+    def test_explicit_report_association_is_local_and_preserves_both_keys(self):
+        entry = server._archive_import(record())["entry"]
+        raw = store.load_entry_bytes(entry["id"])[1]
+        req = server.AssociateReportReq(entry_id=entry["id"], url=LINK)
+        updated = server.api_associate_report(req)["entry"]
+        self.assertEqual(updated["report_key"], entry["ms_uuid"])
+        self.assertEqual(updated["ms_uuid"], GAME)
+        self.assertEqual(store.load_entry_bytes(entry["id"])[1], raw)
+        self.assertEqual(server._import_remote_replay(LINK, "studio")["entry"], updated)
+        self.assertEqual(server._archive_import(record())["entry"], updated)
+        other = record()
+        other["log"][0][0][1] = 1
+        another = server._archive_import(other)["entry"]
+        with self.assertRaises(server.HTTPException):
+            server.api_associate_report(server.AssociateReportReq(entry_id=another["id"], url=LINK))
+        self.open.assert_not_called()
+
     def test_reject_foreign_hosts_and_redirects(self):
         for url in (LINK.replace(".com/", ".com.invalid/"),
                     LINK.replace(".com/", ".com@invalid.example/"),

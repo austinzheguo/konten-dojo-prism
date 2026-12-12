@@ -983,6 +983,11 @@ class OpenSavedMajsoulReq(BaseModel):
     wall_mode: str = "original"
 
 
+class AssociateReportReq(BaseModel):
+    entry_id: str
+    url: str
+
+
 class ImportPaipuUrlReq(BaseModel):
     url: str
     provider: str = "local"  # Never submit a shared link to a third party implicitly.
@@ -1259,7 +1264,7 @@ _remote_import_lock = threading.Lock()
 
 def _saved_match(record_id):
     for entry in paipu_store.list_entries("majsoul"):
-        if entry.get("ms_uuid") == record_id:
+        if record_id in (entry.get("ms_uuid"), entry.get("report_key")):
             return {"ok": True, "entry": entry, "cached": True}
     return None
 
@@ -1294,6 +1299,16 @@ def _archive_import(record, record_id="", provider="report"):
     if not entry:
         raise HTTPException(500, "复盘已完成，但牌谱写入失败，请检查本地磁盘和目录权限。")
     return {"ok": True, "entry": entry, "review": review, "cached": False}
+
+
+@app.post("/api/paipu/associate_report")
+def api_associate_report(req: AssociateReportReq):
+    try:
+        share = majsoul_fetch.parse_share(req.url)
+        entry = paipu_store.associate_report(req.entry_id, share.uuid)
+        return {"ok": True, "entry": entry}
+    except (ValueError, majsoul_fetch.FetchError) as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.post("/api/paipu/import_report")
