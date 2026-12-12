@@ -19,55 +19,125 @@ window.addEventListener("focus", () => {
   }
 });
 
-async function importPaipuFromUrl() {
-  const input = document.getElementById("plUrlInput");
+function setReplayProvider() {
+  const mode = document.getElementById("plProvider").value;
+  document.getElementById("plPrivacy").hidden = mode !== "studio";
+  document.getElementById("plProviderNote").textContent = mode === "studio"
+    ? "点击复盘会把未入库的雀魂链接发给牌谱工房。Prism 在本机评分。"
+    : "在已登录的网页版雀魂打开回放。需要复盘脚本，可获取完整牌山。";
+  try { localStorage.setItem("dojo-replay-provider", mode); } catch (_) {}
+  replayStatus("");
+}
+
+function replayStatus(text, failed = false, recovery = false) {
+  const el = document.getElementById("plImportStatus");
+  el.hidden = !text;
+  el.textContent = text;
+  el.classList.toggle("failure", failed);
+  document.getElementById("plRecovery").hidden = !recovery;
+}
+
+function setReplayBusy(busy) {
+  document.getElementById("plUrlInput").disabled = busy;
+  document.getElementById("plProvider").disabled = busy;
   const btn = document.getElementById("plUrlBtn");
-  const raw = (input ? input.value : "").trim();
-  if (!raw) {
-    showToast("请先粘贴天凤或雀魂牌谱链接");
-    return;
-  }
+  btn.disabled = busy;
+  btn.textContent = busy ? "处理中…" : "复盘";
+}
 
-  // 1) Majsoul replay URL -> open in new tab so Tampermonkey passively captures & archives it
-  if (/maj-soul|mahjongsoul/i.test(raw) && /paipu=/i.test(raw)) {
-    const targetUrl = /^https?:\/\//i.test(raw) ? raw : ("https://" + raw);
-    paipuPendingRefreshOnFocus = true;
-    window.open(targetUrl, "_blank", "noopener");
-    if (input) input.value = "";
-    showToast("已打开雀魂回放（需在当前浏览器登录一次并关闭无痕模式），加载后自动入库");
-    return;
-  }
+async function replayRequest(path, options) {
+  const res = await fetch(path, { method: "POST", ...options });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out.ok) throw new Error(typeof out.detail === "string"
+    ? out.detail : "导入失败，请检查链接或文件格式。");
+  return out;
+}
 
-  // 2) Tenhou replay URL or raw log ID -> fetch & review directly on backend
-  const isTenhou = /tenhou\.net/i.test(raw) || /\d{10}gm-[0-9a-f]{4}-[0-9a-f]{4,}-[0-9a-f]{8}/i.test(raw);
-  if (!isTenhou) {
-    showToast("请粘贴天凤（tenhou.net）或雀魂牌谱链接");
-    return;
-  }
-
-  if (btn) { btn.disabled = true; btn.textContent = "解析中..."; }
-  try {
-    const res = await fetch("/api/paipu/import_url", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: raw }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
-    if (input) input.value = "";
-    await refreshPaipuLibrary();
-    if (d.entry && d.entry.id) {
-      paipuLibExpandedId = d.entry.id;
-      renderPaipuLibrary();
-    }
-    showToast(`天凤复盘完成：操作分 ${d.entry?.overall_play ?? "-"} · 恶手 ${d.entry?.bad_count ?? 0}`);
-  } catch (e) {
-    console.error("importPaipuFromUrl failed:", e);
-    showToast(e.message || "拉取天凤牌谱失败");
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "复盘"; }
+async function openImportedReplay(data) {
+  const entry = data.entry;
+  if (!entry?.id) throw new Error("没有生成牌谱记录，请检查本地目录。");
+  paipuLibExpandedId = entry.id;
+  paipuLibSeatByEntry[entry.id] = entry.pov_seat;
+  setPaipuLibFilter(_isTenhouEntry(entry) ? "tenhou" : "majsoul");
+  await refreshPaipuLibrary();
+  const label = data.cached ? "已打开本地记录" : "Prism 复盘完成";
+  replayStatus(label + " · 操作分 " + entry.overall_play + " · 恶手 " + entry.bad_count);
+  const row = Array.from(document.querySelectorAll("#paipuLibList [data-entry-id]"))
+    .find(el => el.dataset.entryId === entry.id);
+  if (row) {
+    const container = document.getElementById("paipuSideBody");
+    const list = document.getElementById("paipuLibList");
+    container.scrollTop = row === list.firstElementChild ? 0 :
+      Math.max(0, row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 6);
   }
 }
+
+async function importReportFile(file) {
+  if (document.getElementById("plUrlBtn").disabled) return;
+  onMainModeChange("paipu");
+  setReplayBusy(true);
+  replayStatus("正在本机读取牌谱并用 Prism 复盘…");
+  try {
+    const data = await replayRequest("/api/paipu/import_report", {
+      headers: { "Content-Type": "application/octet-stream" }, body: file,
+    });
+    await openImportedReplay(data);
+  } catch (e) {
+    replayStatus(e.message || "本地文件导入失败", true);
+  } finally {
+    setReplayBusy(false);
+  }
+}
+
+async function importPaipuFromUrl() {
+  const input = document.getElementById("plUrlInput");
+  if (input.disabled) return;
+  const raw = input.value.trim();
+  if (!raw) {
+    replayStatus("请粘贴雀魂分享文字、天凤牌谱或 mjai 检讨报告链接。", true);
+    return;
+  }
+  const report = /mjai\.ekyu\.moe\//i.test(raw);
+  const majsoul = !report && /maj-soul|mahjongsoul|雀魂牌[谱譜]|paipu=/i.test(raw);
+  const mode = document.getElementById("plProvider").value;
+  const online = majsoul && mode === "studio";
+  const provider = report ? "report" : (online ? "studio" : "local");
+  setReplayBusy(true);
+  replayStatus(report ? "正在下载检讨报告并用 Prism 复盘…"
+    : online ? "正在查找本地记录，缺失时由牌谱工房取谱并交给本机 Prism 评分…"
+    : majsoul ? "正在检查本地记录…" : "正在获取天凤牌谱并用 Prism 复盘…");
+  try {
+    const data = await replayRequest("/api/paipu/import_url", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: raw, provider }),
+    });
+    if (data.needs_provider) {
+      paipuPendingRefreshOnFocus = true;
+      const a = document.createElement("a");
+      a.href = data.web_url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = "打开雀魂回放";
+      replayStatus("载入后由脚本归档。如未自动打开，请点击 ");
+      document.getElementById("plImportStatus").append(a);
+      a.click();
+      return;
+    }
+    input.value = "";
+    await openImportedReplay(data);
+  } catch (e) {
+    replayStatus(e instanceof TypeError ? "无法连接本机道场，请检查启动窗口。" : e.message, true, online);
+  } finally {
+    setReplayBusy(false);
+  }
+}
+
+try {
+  if (localStorage.getItem("dojo-replay-provider") === "web") {
+    document.getElementById("plProvider").value = "web";
+    setReplayProvider();
+  }
+} catch (_) {}
 
 async function refreshPaipuLibrary() {
   try {
@@ -341,7 +411,10 @@ function renderPaipuLibrary() {
                 <button class="pl-mini-btn green" data-action="play" data-seat="${Number(sObj.seat)}" data-index="${bi}" ${disabled}>接管</button>
               </div>`).join("")
           : `<div style="font-size:11px;color:#7fa699;padding:4px 2px;">该视角本场无恶手</div>`;
-        badsHtml = `<div class="pl-bads-box">${rescore}<div class="pl-seat-pills">${seatPills}</div>${rows}</div>`;
+        const sourceNote = e.converted
+          ? '<div class="pl-converted">' + (e.seat_detected ? "" : "未识别视角，请选择座位。") +
+            "转换牌谱仅重建已知摸牌，未知牌山由本机补全。</div>" : "";
+        badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${rows}</div>`;
       }
       const isTenhou = _isTenhouEntry(e);
       const isDojo = _isDojoReviewEntry(e);

@@ -88,7 +88,7 @@ def tenhou_int_to_mjai(n: int) -> str:
     z_names = ["E", "S", "W", "N", "P", "F", "C"]
     if 41 <= n <= 47:
         return z_names[n - 41]
-    return "E"
+    raise ValueError(f"无效的天凤牌编码 {n}")
 
 
 def mjai_to_idx37(t: str) -> int:
@@ -531,31 +531,199 @@ def _convert_tenhou_xml(raw_bytes: bytes) -> dict:
     }
 
 
+def _tenhou_meld(token: str, actor: int) -> dict:
+    """In /6 notation the letter precedes the called tile (or the added tile for kakan)."""
+    m = re.fullmatch(r"((?:[0-9]{2})*)([cpmak])((?:[0-9]{2})+)", token)
+    if not m:
+        raise ValueError("天凤牌谱的鸣牌格式无效")
+    left, marker, right = m.groups()
+    ix = len(left) // 2
+    tiles = [tenhou_int_to_mjai(int(t)) for t in re.findall("..", left + right)]
+    if len(tiles) != (3 if marker in "cp" else 4):
+        raise ValueError("天凤牌谱的鸣牌张数无效")
+    kinds = {"c": "chi", "p": "pon", "m": "daiminkan", "a": "ankan", "k": "kakan"}
+    ev = {"type": kinds[marker], "actor": actor, "consumed": tiles}
+    normal = [mjai_to_deaka(t) for t in tiles]
+    if marker == "c":
+        if ix or any(len(t) != 2 or t[-1] != normal[0][-1] for t in normal):
+            raise ValueError("天凤牌谱的吃牌花色无效")
+        first, middle, last = sorted(int(t[0]) for t in normal)
+        if not first + 1 == middle == last - 1:
+            raise ValueError("天凤牌谱的吃牌组合无效")
+    elif len(set(normal)) != 1:
+        raise ValueError("天凤牌谱的碰杠组合无效")
+    if marker != "a":
+        ev["pai"] = tiles.pop(ix)
+    if marker in "cpm":
+        # Across occupies slot 1. A lower player's tile is rotated on the far right.
+        offsets = {0: -1, 1: 2, len(tiles): 1}
+        if ix not in offsets:
+            raise ValueError("天凤牌谱的鸣牌来源无效")
+        ev["target"] = (actor + offsets[ix]) % 4
+    return ev
+
+
+def _tenhou_turns(actor: int, draws: list, discards: list) -> list:
+    """Pair every take with its own discard before merging the four streams."""
+    turns = []
+    if not isinstance(draws, list) or not isinstance(discards, list) or len(draws) > 100:
+        raise ValueError("天凤牌谱的摸打记录无效")
+    pos = 0
+    for value in draws:
+        if isinstance(value, str) and not value.isdecimal():
+            take = _tenhou_meld(value, actor)
+            if take["type"] not in ("chi", "pon", "daiminkan"):
+                raise ValueError("天凤牌谱的摸牌栏含无效杠牌")
+        else:
+            take = {"type": "tsumo", "actor": actor, "pai": tenhou_int_to_mjai(int(value))}
+        turn = [take]
+        turns.append(turn)
+        if take["type"] == "daiminkan":
+            # Tenhou encodes an empty discard slot before the replacement draw.
+            if pos < len(discards) and discards[pos] in (0, "0"):
+                pos += 1
+            continue
+        if pos == len(discards):
+            continue  # Tsumo win or abortive draw.
+        token = str(discards[pos])
+        pos += 1
+        if "k" in token or "a" in token:
+            kan = _tenhou_meld(token, actor)
+            if kan["type"] not in ("kakan", "ankan"):
+                raise ValueError("天凤牌谱的弃牌栏含无效杠牌")
+            turn.append(kan)
+            continue
+        if token.startswith("r"):
+            turn.append({"type": "reach", "actor": actor})
+            token = token[1:]
+        tsumogiri = token == "60"
+        if tsumogiri and take["type"] != "tsumo":
+            raise ValueError("鸣牌后不能摸切")
+        tile = take["pai"] if tsumogiri else tenhou_int_to_mjai(int(token))
+        turn.append({"type": "dahai", "actor": actor, "pai": tile, "tsumogiri": tsumogiri})
+    if pos != len(discards):
+        raise ValueError("天凤牌谱中有多余的弃牌记录")
+    return turns
+
+
+def _tenhou_actions(entry: list, oya: int, doras: list, result: list) -> list:
+    """Find a complete chronology, including identical discards before a later call."""
+    turns = [_tenhou_turns(s, entry[5 + 3*s], entry[6 + 3*s]) for s in range(4)]
+    sizes = tuple(map(len, turns))
+    if not any(sizes) or sum(sizes) > 120:
+        raise ValueError("天凤牌谱的总巡数无效")
+    # The terminal actor disambiguates two otherwise complete orderings.
+    terminal = None
+    if result[0] == "和了":
+        if len(result) < 3 or len(result) % 2 == 0 or len(result[2]) < 2:
+            raise ValueError("天凤牌谱缺少和牌信息")
+        terminal = int(result[2][1])
+    failed = set()
+
+    def order(actor, pos):
+        key = (actor, pos)
+        if key in failed or pos[actor] == sizes[actor]:
+            return None
+        if len(failed) > 4096:
+            raise ValueError("天凤牌谱的鸣牌顺序无法确定")
+        turn = turns[actor][pos[actor]]
+        after = list(pos)
+        after[actor] += 1
+        after = tuple(after)
+        last = turn[-1]
+        if after == sizes:
+            if terminal is not None and actor != terminal:
+                return None
+            return [turn]
+        options = []
+        if last["type"] == "dahai":
+            for seat in range(4):
+                if seat == actor or after[seat] == sizes[seat]:
+                    continue
+                take = turns[seat][after[seat]][0]
+                if take.get("target") == actor and take["pai"] == last["pai"]:
+                    options.append(seat)
+            # A later discard may be the real target. Try the ordinary draw too.
+            nxt = (actor + 1) % 4
+        elif last["type"] in ("ankan", "kakan", "daiminkan"):
+            nxt = actor
+        else:
+            return None
+        if after[nxt] < sizes[nxt] and turns[nxt][after[nxt]][0]["type"] == "tsumo":
+            options.append(nxt)
+        for seat in options:
+            tail = order(seat, after)
+            if tail is not None:
+                return [turn, *tail]
+        failed.add(key)
+        return None
+
+    ordered = order(oya, (0, 0, 0, 0))
+    if not ordered or ordered[0][0]["type"] != "tsumo":
+        raise ValueError("天凤牌谱的摸打与鸣牌来源不一致，无法还原完整牌局")
+    actions = []
+    markers = iter(doras[1:])
+    previous = ""
+    for i, turn in enumerate(ordered):
+        # Closed kan reveals before the replacement draw. An open kan reveals
+        # at the next discard. A robbed kan has no subsequent draw or marker.
+        delayed = previous in ("daiminkan", "kakan")
+        if previous == "ankan" or (delayed and len(turn) > 1):
+            marker = next(markers, None)
+            if marker is not None:
+                if delayed:
+                    # A post-kan discard is chosen before the marker is visible.
+                    # Keep the reaction window open across the dora event.
+                    turn.append({"type": "dora", "dora_marker": marker})
+                else:
+                    turn.insert(0, {"type": "dora", "dora_marker": marker})
+        actions.extend(turn)
+        last_move = turn[-2] if turn[-1]["type"] == "dora" else turn[-1]
+        if (any(event["type"] == "reach" for event in turn)
+                and (i + 1 < len(ordered) or result[0] != "和了")):
+            actions.append({"type": "reach_accepted", "actor": last_move["actor"]})
+        previous = last_move["type"]
+    return actions
+
+
 def _convert_tenhou_json(data: dict) -> dict:
-    players = list(data.get("name") or ["席0", "席1", "席2", "席3"])
-    while len(players) < 4:
-        players.append(f"席{len(players)}")
+    players = data.get("name")
+    log = data.get("log")
+    if not isinstance(players, list) or len(players) != 4:
+        raise ValueError("只支持四人麻将牌谱")
+    if not isinstance(log, list) or not 1 <= len(log) <= 100:
+        raise ValueError("牌谱缺少有效的小局")
+    origin = data.get("dojo_majsoul")
+    is_majsoul = isinstance(origin, dict)
+    pov = int(origin.get("seat", 0)) if is_majsoul else 0
+    if pov not in range(4):
+        raise ValueError("牌谱视角无效")
     title_arr = data.get("title") or []
-    room = str(title_arr[0]) if title_arr else "天凤四麻"
+    room = (str(origin.get("room") or "雀魂四麻") if is_majsoul
+            else str(title_arr[0]) if title_arr else "天凤四麻")
 
     rounds_out = []
-    final_scores = [25000, 25000, 25000, 25000]
-
-    for ridx, entry in enumerate(data.get("log") or [], 1):
-        kyoku_raw, ben, liqibang = int(entry[0][0]), int(entry[0][1]), int(entry[0][2])
-        chang, ju = kyoku_raw // 4, kyoku_raw % 4
-        oya = ju % 4
+    for ridx, entry in enumerate(log, 1):
+        if (not isinstance(entry, list) or len(entry) < 17
+                or any(not isinstance(part, list) for part in entry[:17])
+                or len(entry[0]) != 3 or len(entry[1]) != 4
+                or not 1 <= len(entry[2]) <= 5 or len(entry[3]) > 5
+                or any(len(entry[4 + 3*s]) != 13 for s in range(4))):
+            raise ValueError(f"第 {ridx} 局缺少完整四人起手记录")
+        kyoku_raw, ben, liqibang = map(int, entry[0][:3])
+        chang, ju = divmod(kyoku_raw, 4)
+        oya = ju
         scores_start = [int(x) for x in entry[1]]
-        doras = [tenhou_int_to_mjai(int(x)) for x in (entry[2] or [11])]
+        doras = [tenhou_int_to_mjai(int(x)) for x in entry[2]]
         uras = [tenhou_int_to_mjai(int(x)) for x in (entry[3] or [])]
         tehais = [[tenhou_int_to_mjai(int(x)) for x in entry[4 + s * 3]] for s in range(4)]
-        draws = [list(entry[5 + s * 3]) for s in range(4)]
-        discs = [list(entry[6 + s * 3]) for s in range(4)]
-        result = entry[16] if len(entry) > 16 else []
+        result = entry[16]
+        if not result or chang not in range(4):
+            raise ValueError(f"第 {ridx} 局缺少有效局况或结算")
 
         mjai_evs: List[dict] = [{
             "type": "start_kyoku",
-            "bakaze": "E" if chang == 0 else ("S" if chang == 1 else "W"),
+            "bakaze": "ESWN"[chang],
             "dora_marker": doras[0],
             "kyoku": ju + 1,
             "honba": ben,
@@ -564,135 +732,38 @@ def _convert_tenhou_json(data: dict) -> dict:
             "scores": scores_start,
             "tehais": tehais,
         }]
-
-        d_ptr = [0, 0, 0, 0]
-        k_ptr = [0, 0, 0, 0]
-        cur_seat = oya
-        last_discard_seat = None
-        last_discard_tile = None
-        pending_reach = None
-        dora_idx = 1
-
-        def parse_call_str(s_val: str, actor: int):
-            if s_val.startswith("c"):
-                nums = [int(s_val[i:i+2]) for i in range(1, len(s_val), 2)]
-                tiles = [tenhou_int_to_mjai(x) for x in nums]
-                return "chi", (actor + 3) % 4, tiles[0], tiles[1:]
-            if "p" in s_val:
-                idx = s_val.index("p")
-                nums = [int(x) for x in re.findall(r"\d\d", s_val)]
-                tiles = [tenhou_int_to_mjai(x) for x in nums]
-                pai_i = min(len(tiles) - 1, idx // 2)
-                pai = tiles[pai_i]
-                cons = [tiles[i] for i in range(len(tiles)) if i != pai_i]
-                return "pon", last_discard_seat if last_discard_seat is not None else (actor + 3) % 4, pai, cons
-            if "m" in s_val:
-                idx = s_val.index("m")
-                nums = [int(x) for x in re.findall(r"\d\d", s_val)]
-                tiles = [tenhou_int_to_mjai(x) for x in nums]
-                pai_i = min(len(tiles) - 1, idx // 2)
-                pai = tiles[pai_i]
-                cons = [tiles[i] for i in range(len(tiles)) if i != pai_i]
-                return "daiminkan", last_discard_seat if last_discard_seat is not None else (actor + 3) % 4, pai, cons
-            if "k" in s_val:
-                nums = [int(x) for x in re.findall(r"\d\d", s_val)]
-                tiles = [tenhou_int_to_mjai(x) for x in nums]
-                return "kakan", actor, tiles[0], tiles[1:]
-            if "a" in s_val:
-                nums = [int(x) for x in re.findall(r"\d\d", s_val)]
-                tiles = [tenhou_int_to_mjai(x) for x in nums]
-                return "ankan", actor, tiles[0], tiles
-            return None, actor, "", []
-
-        for _ in range(400):
-            called = False
-            if last_discard_seat is not None:
-                for offset in (1, 2, 3):
-                    s = (last_discard_seat + offset) % 4
-                    if d_ptr[s] < len(draws[s]) and isinstance(draws[s][d_ptr[s]], str):
-                        sv = draws[s][d_ptr[s]]
-                        if sv.startswith("c") or ("p" in sv) or ("m" in sv):
-                            if pending_reach is not None:
-                                mjai_evs.append({"type": "reach_accepted", "actor": pending_reach})
-                                pending_reach = None
-                            op, _, pai, cons = parse_call_str(sv, s)
-                            d_ptr[s] += 1
-                            mjai_evs.append({"type": op, "actor": s, "target": last_discard_seat, "pai": last_discard_tile or pai, "consumed": cons})
-                            cur_seat = s
-                            called = True
-                            if op == "daiminkan":
-                                if dora_idx < len(doras):
-                                    mjai_evs.append({"type": "dora", "dora_marker": doras[dora_idx]})
-                                    dora_idx += 1
-                                if d_ptr[s] < len(draws[s]) and isinstance(draws[s][d_ptr[s]], int):
-                                    mjai_evs.append({"type": "tsumo", "actor": s, "pai": tenhou_int_to_mjai(draws[s][d_ptr[s]])})
-                                    d_ptr[s] += 1
-                            break
-            if not called:
-                if d_ptr[cur_seat] >= len(draws[cur_seat]):
-                    break
-                if pending_reach is not None:
-                    mjai_evs.append({"type": "reach_accepted", "actor": pending_reach})
-                    pending_reach = None
-                dv = draws[cur_seat][d_ptr[cur_seat]]
-                d_ptr[cur_seat] += 1
-                drawn_tile = tenhou_int_to_mjai(dv) if isinstance(dv, int) else None
-                if drawn_tile:
-                    mjai_evs.append({"type": "tsumo", "actor": cur_seat, "pai": drawn_tile})
-            else:
-                drawn_tile = None
-
-            while k_ptr[cur_seat] < len(discs[cur_seat]):
-                kv = discs[cur_seat][k_ptr[cur_seat]]
-                k_ptr[cur_seat] += 1
-                if isinstance(kv, str) and ("a" in kv or "k" in kv):
-                    op, _, pai, cons = parse_call_str(kv, cur_seat)
-                    ev = {"type": op, "actor": cur_seat, "consumed": cons}
-                    if op == "kakan":
-                        ev["pai"] = pai
-                    mjai_evs.append(ev)
-                    if dora_idx < len(doras):
-                        mjai_evs.append({"type": "dora", "dora_marker": doras[dora_idx]})
-                        dora_idx += 1
-                    if d_ptr[cur_seat] < len(draws[cur_seat]) and isinstance(draws[cur_seat][d_ptr[cur_seat]], int):
-                        drawn_tile = tenhou_int_to_mjai(draws[cur_seat][d_ptr[cur_seat]])
-                        d_ptr[cur_seat] += 1
-                        mjai_evs.append({"type": "tsumo", "actor": cur_seat, "pai": drawn_tile})
-                    continue
-
-                is_riichi = isinstance(kv, str) and kv.startswith("r")
-                val = int(kv[1:]) if is_riichi else int(kv)
-                tsumogiri = (val == 60)
-                pai = drawn_tile if (tsumogiri and drawn_tile) else tenhou_int_to_mjai(val)
-                if is_riichi:
-                    mjai_evs.append({"type": "reach", "actor": cur_seat})
-                    pending_reach = cur_seat
-                mjai_evs.append({"type": "dahai", "actor": cur_seat, "pai": pai, "tsumogiri": tsumogiri})
-                last_discard_seat = cur_seat
-                last_discard_tile = pai
-                cur_seat = (cur_seat + 1) % 4
-                break
-            else:
-                break
+        mjai_evs.extend(_tenhou_actions(entry, oya, doras, result))
 
         deltas = [0, 0, 0, 0]
         hora_info = []
-        if result and result[0] == "和了":
+        if result[0] == "和了":
             for j in range(1, len(result), 2):
-                if j + 1 < len(result):
-                    ds = [int(x) for x in result[j]]
-                    info = result[j + 1]
-                    w, tgt = int(info[0]), int(info[1])
-                    deltas = [deltas[i] + ds[i] for i in range(4)]
-                    hora_info.append({"actor": w, "target": tgt, "deltas": ds})
-                    mjai_evs.append({"type": "hora", "actor": w, "target": tgt, "deltas": ds, "ura_markers": uras})
-        elif result and len(result) >= 2 and isinstance(result[1], list):
+                ds = [int(x) for x in result[j]]
+                info = result[j + 1]
+                if len(ds) != 4 or len(info) < 2:
+                    raise ValueError("和牌结算数据不完整")
+                w, tgt = int(info[0]), int(info[1])
+                if w not in range(4) or tgt not in range(4):
+                    raise ValueError("和牌结算座位无效")
+                deltas = [deltas[i] + ds[i] for i in range(4)]
+                hora_info.append({"actor": w, "target": tgt, "deltas": ds})
+                mjai_evs.append({"type": "hora", "actor": w, "target": tgt, "deltas": ds, "ura_markers": uras})
+        elif len(result) >= 2 and isinstance(result[1], list):
             deltas = [int(x) for x in result[1]]
+            if len(deltas) != 4:
+                raise ValueError("流局结算数据不完整")
             mjai_evs.append({"type": "ryukyoku", "deltas": deltas})
         else:
             mjai_evs.append({"type": "ryukyoku", "deltas": deltas})
 
         mjai_evs.append({"type": "end_kyoku"})
+        # Tenhou ending deltas apply after the reach payments in the event stream.
+        # Do not count a deposit twice in exports already reporting net changes.
+        deposits = [ev["actor"] for ev in mjai_evs if ev["type"] == "reach_accepted"]
+        pot_return = 1000 * (liqibang + len(deposits)) if hora_info else 0
+        if deposits and sum(deltas) == pot_return:
+            for seat in deposits:
+                deltas[seat] -= 1000
         final_scores = [scores_start[i] + deltas[i] for i in range(4)]
         rounds_out.append({
             "idx": ridx,
@@ -710,11 +781,18 @@ def _convert_tenhou_json(data: dict) -> dict:
             "events": mjai_evs,
         })
 
+    # Tenhou exports can express raw points in hundreds. Mahjong Soul uses
+    # full points and includes the final riichi-stick settlement in sc.
+    sc = data.get("sc")
+    if isinstance(sc, list) and len(sc) == 8:
+        points = [int(sc[i]) for i in range(0, 8, 2)]
+        unit = 100 if 0 < sum(points) < 2000 else 1
+        final_scores = [v * unit for v in points]
     return {
-        "source": "天凤",
+        "source": "雀魂" if is_majsoul else "天凤",
         "room": room,
         "players": players,
-        "pov_seat": 0,
+        "pov_seat": pov,
         "final_scores": final_scores,
         "rounds": rounds_out,
     }

@@ -138,6 +138,10 @@ def archive_majsoul(raw_bytes: bytes, review_res: dict, source_uuid: str = "", s
         if ms_uuid:
             for old in list(entries):
                 if old.get("category") == "majsoul" and old.get("ms_uuid") == ms_uuid:
+                    # An online conversion never replaces an existing native log
+                    # (including a userscript upload that raced with this download).
+                    if parsed.get("dojo_majsoul") and (REPLAYS_DIR / old["rel_path"]).is_file():
+                        return old
                     old_file = REPLAYS_DIR / old["rel_path"]
                     if old_file.exists():
                         try:
@@ -167,6 +171,9 @@ def archive_majsoul(raw_bytes: bytes, review_res: dict, source_uuid: str = "", s
             "model_tag": review_res.get("model_tag"),
             "seats": _compact_seats(seats),
         }
+        if isinstance(parsed.get("dojo_majsoul"), dict):
+            entry["converted"] = True
+            entry["seat_detected"] = parsed["dojo_majsoul"].get("seat_detected", False)
         entries.insert(0, entry)
         _save_index_unlocked(entries)
     return entry

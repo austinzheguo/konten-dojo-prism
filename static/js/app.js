@@ -532,10 +532,15 @@ async function applyImportedJson(data, targetTab = null) {
 async function importJsonFile(file) {
   if (!file) return;
   try {
+    if (file.size > 24 * 1024 * 1024) throw new Error("文件超过 24 MiB");
     const text = await file.text();
+    if (/^\s*</.test(text)) return await importReportFile(file);
     let data = null;
     try { data = JSON.parse(text); } catch (_) {}
     if (!data) throw new Error("文件不是有效的 JSON 格式");
+    if (data.split_logs || (Array.isArray(data.log) && Array.isArray(data.name))) {
+      return await importReportFile(file);
+    }
     await applyImportedJson(data);
   } catch (e) {
     console.error(e);

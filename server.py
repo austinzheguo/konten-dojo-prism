@@ -1,6 +1,7 @@
 import base64
 from collections import OrderedDict
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -54,12 +55,14 @@ from prism_engine import (
 )
 from majsoul_bridge import build_majsoul_replay_spec
 import paipu_store
+import majsoul_fetch
+import mjai_report
 from puzzle_gen import PuzzleBank, get_puzzle_bank
 from review_paipu import evaluate_all_seats, load_paipu_bytes, round_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.1.0"
 
 
 def _normalize_diffs(diffs: List[str]) -> List[str]:
@@ -982,6 +985,7 @@ class OpenSavedMajsoulReq(BaseModel):
 
 class ImportPaipuUrlReq(BaseModel):
     url: str
+    provider: str = "local"  # Never submit a shared link to a third party implicitly.
 
 
 class DeepAnalysisReq(BaseModel):
@@ -1250,11 +1254,102 @@ def api_paipu_delete(entry_id: str):
     return {"ok": True}
 
 
+_remote_import_lock = threading.Lock()
+
+
+def _saved_match(record_id):
+    for entry in paipu_store.list_entries("majsoul"):
+        if entry.get("ms_uuid") == record_id:
+            return {"ok": True, "entry": entry, "cached": True}
+    return None
+
+
+def _archive_import(record, record_id="", provider="report"):
+    # Use original IDs when available, otherwise hash the game, never the report URL.
+    record_id = record_id or record.pop("_ms_uuid", "")
+    if not record_id:
+        content = json.dumps(record["log"], separators=(",", ":")).encode()
+        record_id = "review-" + hashlib.sha256(content).hexdigest()
+    if existing := _saved_match(record_id):
+        return existing
+    seat = record.get("_target_actor")
+    rule = str((record.get("rule") or {}).get("disp") or "")
+    kind = "东风" if ("東" in rule or "东" in rule) and "南" not in rule else (
+        "半庄" if any(v in rule for v in ("南", "半庄", "半荘")) else "四麻")
+    room = next((cn for cn, jp in (("王座", "王座"), ("玉", "玉"), ("金", "金"),
+                                    ("银", "銀"), ("铜", "銅"))
+                 if jp + "の間" in rule or cn + "之间" in rule), None)
+    room_label = room + "之间" if room else ("雀魂" if provider == "studio" else "检讨报告")
+    record["dojo_majsoul"] = {
+        "uuid": record_id, "room": room_label + " · " + kind,
+        "seat": seat if seat is not None else 0, "seat_detected": seat is not None,
+    }
+    payload = json.dumps(record, ensure_ascii=False, allow_nan=False).encode()
+    try:
+        review, entry = _review_and_archive_paipu(payload, source_uuid=record_id)
+    except RuntimeError as exc:
+        raise HTTPException(422, "Prism 无法完成评分，请确认模型已就绪且牌谱使用标准四麻规则。") from exc
+    except (IndexError, TypeError, KeyError, ValueError, OverflowError) as exc:
+        raise HTTPException(400, "无法还原这份牌谱，请确认它是未筛选的标准四麻完整牌谱。") from exc
+    if not entry:
+        raise HTTPException(500, "复盘已完成，但牌谱写入失败，请检查本地磁盘和目录权限。")
+    return {"ok": True, "entry": entry, "review": review, "cached": False}
+
+
+@app.post("/api/paipu/import_report")
+async def api_import_report(request: Request):
+    # Read the user-selected file locally. Do not serve markup or resolve embedded URLs.
+    from starlette.concurrency import run_in_threadpool
+    raw = bytearray()
+    async for part in request.stream():
+        if len(raw) + len(part) > 24 * 1024 * 1024:
+            raise HTTPException(413, "报告文件过大，请选择小于 24 MiB 的 JSON 或经典 HTML。")
+        raw.extend(part)
+    try:
+        record = await run_in_threadpool(mjai_report.extract_report, bytes(raw))
+        return await run_in_threadpool(_archive_import, record)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+def _import_remote_replay(raw, provider):
+    try:
+        is_report = "mjai.ekyu.moe/" in raw.lower()
+        if is_report:
+            url = mjai_report.parse_report_url(raw)
+            if provider != "report":
+                raise HTTPException(400, "请在牌谱页确认导入检讨报告。")
+        else:
+            share = majsoul_fetch.parse_share(raw)
+            if existing := _saved_match(share.uuid):
+                return existing
+            if provider != "studio":
+                return {"ok": True, "needs_provider": True, "web_url": share.url}
+        if not _remote_import_lock.acquire(blocking=False):
+            raise HTTPException(409, "还有一份牌谱正在获取，请等它完成后再提交。")
+        try:
+            if is_report:
+                record = mjai_report.fetch_report(url)
+                return _archive_import(record)
+            if existing := _saved_match(share.uuid):
+                return existing
+            record = mjai_report.clean_record(majsoul_fetch.fetch_record(share))
+            return _archive_import(record, share.uuid, "studio")
+        finally:
+            _remote_import_lock.release()
+    except majsoul_fetch.FetchError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @app.post("/api/paipu/import_url")
 def api_paipu_import_url(req: ImportPaipuUrlReq):
     raw_url = (req.url or "").strip()
-    if not raw_url:
-        raise HTTPException(status_code=400, detail="请粘贴天凤或雀魂牌谱链接")
+    if not raw_url or len(raw_url) > 4096:
+        raise HTTPException(status_code=400, detail="请粘贴天凤、雀魂牌谱链接或检讨报告地址")
+    if re.search(r"paipu=|maj-soul|mahjongsoul|雀魂牌[谱譜]|mjai[.]ekyu[.]moe", raw_url, re.I):
+        return _import_remote_replay(raw_url, req.provider)
 
     # Extract Tenhou log ID & optional tw=seat from URL or raw log ID
     log_id = None

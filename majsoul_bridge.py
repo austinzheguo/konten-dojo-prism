@@ -241,10 +241,10 @@ def build_majsoul_replay_spec(
     else:
         wall = _synthesize_wall_from_events(rd)
     oya = int(rd.get("oya", 0))
-    round_wind = int(rd.get("round_wind", 0))
+    round_wind = int(rd.get("round_wind", rd.get("chang", 0)))
     scores = [int(x) for x in rd.get("scores_start", [25000, 25000, 25000, 25000])]
-    honba = int(rd.get("honba", 0))
-    kyotaku = int(rd.get("kyotaku", 0))
+    honba = int(rd.get("honba", rd.get("ben", 0)))
+    kyotaku = int(rd.get("kyotaku", rd.get("liqibang", 0)))
     pov = int(pov_seat) % 4
 
     mode = game_mode if game_mode in ("4p-red-half", "4p-red-east") else "4p-red-half"
@@ -353,7 +353,7 @@ def build_majsoul_replay_spec(
     }
     return {
         "seed": 0,
-        "game_mode": "4p-red-half",
+        "game_mode": mode,
         "pov_seat": pov,
         "init_state": init_state,
         "steps": steps,

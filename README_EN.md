@@ -57,11 +57,25 @@ Device selection is automatic. Check the console for `gpu:0` or `cpu`. To force 
 
 ## Import a completed game
 
-**Mahjong Soul** — Install [Tampermonkey](https://www.tampermonkey.net/) and [allow user scripts](https://www.tampermonkey.net/faq.php?locale=en&q=Q209). With the dojo running, install or update the [local review script](http://127.0.0.1:8765/konten-dojo.user.js) in the same browser. Sign in to Mahjong Soul and reload the page. Look for a gold 王 tile in the top right. Open a completed replay there, or paste only the URL from a share message into 牌谱 and click 复盘. Look under 牌谱 → 雀魂 for the result.
+### Mahjong Soul share links (v4.1.0)
 
-**Tenhou** — Paste a log URL or ID into 牌谱 and click 复盘. No userscript is required.
+1. Open **牌谱** (Replays) and paste the full share message. You can keep the `雀魂牌谱:` prefix, the backslash in `https\://` and the player suffix.
+2. Choose a source under **雀魂取谱** and click **复盘** (Review). The dojo checks the game UUID against your local library first and preserves existing records and scores.
+3. Open **详情** (Details) and check your seat.
 
-Reviews run locally. Retrieving a replay still contacts the game platform. The `replays/` folder is excluded from Git. Check exported files for account and game identifiers before sharing them.
+| Source | When to use it |
+| --- | --- |
+| **免登录 · 牌谱工房** | No Mahjong Soul sign-in or userscript needed. When you select this and click 复盘 for a new game, the dojo sends the normalized link to the anonymous desktop API of [Paipu Studio](https://ninklang.tech/), a third party. Standard four-player East and South games only. |
+| **网页回放** | Choose web replay for the full wall or to keep the link out of Paipu Studio. Install [Tampermonkey](https://www.tampermonkey.net/) and the [local review script](http://127.0.0.1:8765/konten-dojo.user.js), sign in to Mahjong Soul and reload. Look for the gold 王 tile. |
+
+Only submit games you have permission to review. If you see `540`, avoid repeated requests and try web replay instead. See Paipu Studio’s [status](https://ninklang.tech/status), [privacy notice](https://ninklang.tech/privacy) and [terms](https://ninklang.tech/terms).
+
+### Existing reports and Tenhou logs
+
+- Paste a completed **KillerDucky result URL** from [mjai.ekyu.moe](https://mjai.ekyu.moe/) into the same field and click **复盘**. The dojo retrieves the existing report directly from that site. Tenhou URLs and log IDs also work.
+- Use **导入** (Import) to open a saved report JSON, a complete classic HTML report or Tenhou 6 JSON locally. No file is uploaded. Use an unfiltered report with every hand and verify your seat. Converted logs may lack the full wall, in which case only recorded draws can be reconstructed.
+
+Prism scores games locally. Git ignores the `replays/` folder. Check exported files for player and game identifiers before sharing them.
 
 ## Read the scores
 
