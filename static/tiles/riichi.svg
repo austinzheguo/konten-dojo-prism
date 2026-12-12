@@ -96,32 +96,43 @@
       <path d="M41 75 Q59 74 42 90 Q23 105 9 106 Q22 88 41 75" fill="#f1efe0" stroke="#192d27" stroke-width="3"/>
       <path d="M16 102L35 88 M24 102 L42 87 M56 83 L66 98 M65 85 L76 99" stroke="#192d27" stroke-width="2.2"/>
     </g>
-    <!-- Nodes on the stalk are cut separately so the highlights stay open at 24px. -->
+    <!-- Contours sampled from repeated impressions in the reference hand.
+         The long stems, compact stems and knot use distinct outlines. -->
     <g id="cane" fill-rule="evenodd">
-      <path d="M-10 -21 Q-11 -26 0 -26 Q11 -26 10 -21 L7.3 -18 L7 -4 L10 0 L7 4 L7.2 19 L10 22 L10 25 Q0 24 -10 25 L-10 22 L-7.2 19 L-7 4 L-10 0 L-7 -4 L-7.3 -18Z M-3.25 -21 L-3.25 -2.6 L3.25 -2.6 L3.25 -21Z M-3.25 2.6 L-3.25 20 L3.25 20 L3.25 2.6Z"/>
-      <path d="M-6 -22 Q0 -24 6 -22 M-6 .1H6 M-6 22 Q0 21 6 22" fill="none" stroke="white" stroke-opacity=".56" stroke-linecap="round" stroke-width="1.4"/>
+      <path d="M-6.6 -23.8 Q-7.9 -23.4 -8.4 -22.1 -8.9 -20.9 -8.8 -19.9 -8.7 -18.9 -7.6 -17.1 -6.4 -15.3 -6.1 -13.4 -5.8 -11.6 -5.9 -8.6 -6.1 -5.7 -7.4 -3.8 -8.6 -2 -9.2 -.1 -9.7 1.7 -9.3 3.1 -8.9 4.5 -7.7 6.2 -6.5 7.9 -6.2 10.2 -5.8 12.4 -6.3 14.7 -6.8 16.9 -8.2 19.1 -9.6 21.2 -9.6 22.5 -9.6 23.7 -9.2 24.5 -8.7 25.2 -7.9 25.6 -7 25.9 -3.5 25.5 0 25.1 3.8 25.4 7.6 25.8 8.4 25.2 9.3 24.6 9.5 23.3 9.7 22 8.1 18.9 6.4 15.8 6.1 13.4 5.9 11 6.2 9.5 6.5 7.9 7.7 6.2 8.9 4.5 9.3 2.8 9.7 1.1 7.9 -2.3 6.1 -5.7 5.9 -8.9 5.8 -12.1 6.2 -14 6.6 -15.8 7.7 -17.5 8.8 -19.2 8.8 -20.5 8.8 -21.8 8.3 -22.6 7.9 -23.4 6.9 -23.8 5.9 -24.2 5.1 -24.2 3 -24.6 0 -25.3 -3 -24.8 -6.6 -23.8Z
+               M0 -21.2 Q-2.8 -21.2 -3.2 -20.2 -3.6 -19.2 -3.1 -17.5 -2.5 -15.8 -2.1 -10.9 -1.8 -5.9 -2.5 -4 -3.2 -2 -2.9 -1.6 -2.5 -1.2 .1 -1.2 2.8 -1.2 3 -2 3.2 -2.8 2.5 -4.4 1.8 -5.9 2.7 -13 3.5 -20.1 3.2 -20.6 2.8 -21.2 0 -21.2Z
+               M.1 3.6 Q-1.4 3.6 -2 5.8 -2.5 7.9 -2.6 13 -2.6 18.1 -2.3 18.8 -2 19.6 0 19.6 2 19.6 2.4 18.1 2.8 16.7 2.5 11.5 2.3 6.3 1.9 5 1.5 3.7 .1 3.6Z"/>
+      <path d="M-5.6 -22 Q0 -23.5 5.6 -22 M-6 1H6 M-6 22Q0 21 6 22" stroke="#ebe8df" stroke-width="1.4" stroke-opacity=".84" fill="none" stroke-linecap="round"/>
     </g>
-    <g id="short-cane">
-      <path fill-rule="evenodd" d="M-8 -14 Q-8 -17 0 -17 Q8 -17 8 -14 L6 -11 V-3 L8 0 L6 3 V11 L8 14 V16 H-8 V14 L-6 11 V3 L-8 0 L-6 -3 V-11Z M-2 -13 V-2 H2 V-13Z M-2 2 V12 H2 V2Z"/>
-      <path d="M-5 -13 Q0 -15 5 -13 M-5 0H5 M-5 13H5" stroke="#fff" stroke-opacity=".54" fill="none" stroke-width="1.2"/>
+    <g id="short-cane" fill-rule="evenodd">
+      <path d="M-6.6 -15.9 Q-7.4 -15.5 -7.7 -14.7 -8 -13.9 -6.7 -11.7 -5.4 -9.4 -5.5 -6.9 -5.5 -4.4 -7.1 -1.9 -8.7 .6 -8.3 1.6 -8 2.6 -6.8 3.8 -5.7 5 -5.5 6.6 -5.4 8.3 -5.8 9.6 -6.3 10.9 -7.4 12.2 -8.5 13.6 -8.5 14.4 -8.6 15.3 -7.5 16 -6.5 16.7 .6 16.5 7.7 16.3 8.2 15.1 8.6 13.9 7.2 11.9 5.8 10 5.6 8.4 5.3 6.8 5.6 5.8 5.8 4.7 6.9 3.6 8 2.6 8.3 1.4 8.7 .3 7.1 -1.9 5.6 -4.1 5.4 -6.2 5.3 -8.3 5.6 -9.4 5.9 -10.6 6.9 -11.8 7.8 -13 7.8 -13.9 7.8 -14.8 6.6 -15.5 5.3 -16.3 2.8 -16.4 0 -17.2 -6.6 -15.9Z
+               M-.1 -14.3 Q-2.7 -14.3 -2.9 -13.6 -3.2 -13 -2.7 -11.9 -2.3 -10.9 -1.9 -7.5 -1.6 -4.1 -2.2 -3 -2.8 -1.8 -2.6 -1.5 -2.4 -1.2 0 -1.2 2.4 -1.2 2.6 -1.6 2.9 -2.1 2.2 -3.2 1.6 -4.4 2.4 -9 3.1 -13.6 2.8 -14 2.4 -14.4 -.1 -14.3Z
+               M.1 2 Q-1.2 2 -1.7 3.5 -2.3 5 -2.3 8.3 -2.3 11.5 -2.1 12 -1.8 12.5 0 12.5 1.8 12.5 2.1 11.6 2.4 10.6 2.2 7.2 2.1 3.8 1.7 2.9 1.4 2.1 .1 2Z"/>
+      <path d="M-4 -14 Q0 -15 4 -14 M-4 .6H4 M-4 14.5H4" stroke="#ebe8df" stroke-width="1.25" stroke-opacity=".75" fill="none" stroke-linecap="round"/>
     </g>
     <g id="bridge">
-      <use href="#cane" x="-31"/><use href="#cane" x="31"/>
-      <path d="M-26 -3 L-20 0 L-13 -3 L-7 -1 L-7 -4 L-10 -8 Q0 -11 10 -8 L7 -4 L7 -1 L13 -3 L20 0 L26 -3 V16 L20 14 L15 17 L0 5 L-15 17 L-20 14 L-26 16Z"/>
-      <path d="M-25 3 Q-18 3 -15 6 L-21 9 L-24 8 M-15 12 L-5 3 L-10 1 M-3 -6 H3 M0 -5 V3 M15 12 L5 3 L10 1 M25 3 Q18 3 15 6 L21 9 L24 8" fill="none" stroke="#d1ded2" stroke-linejoin="round" stroke-width="2"/>
+      <use href="#cane" x="-31.5"/><use href="#cane" x="31.5"/>
+      <path d="M-4.6 -9.8 Q-6.5 -9.8 -7.3 -9.2 -8.1 -8.6 -8.4 -7.4 -8.8 -6.2 -7.6 -4.3 -6.5 -2.4 -6.6 -1.2 -6.8 0 -11.7 -.3 -16.5 -.5 -18.4 -2.2 -20.4 -3.8 -20.5 -3.1 -20.6 -2.3 -22.6 -2.2 -24.6 -2.1 -24.6 8.6 -24.5 19.4 -21.1 19.3 -17.7 19.3 -16.9 18.5 -16.2 17.7 -14.3 16.9 -12.4 16.1 -9.1 16.1 -5.9 16.1 -4.6 14.4 -3.3 12.7 -3 10.2 -2.7 7.7 -1.3 7.2 0 6.8 1.3 7.2 2.7 7.7 3 10.2 3.3 12.7 4.6 14.4 5.9 16.1 9.1 16.1 12.4 16.1 14.3 16.9 16.2 17.7 16.9 18.5 17.7 19.3 21.2 19.3 24.7 19.2 24.6 8.5 24.5 -2.2 22.6 -2.2 20.7 -2.3 20.5 -3.1 20.4 -3.8 18.4 -2.2 16.5 -.5 11.8 -.2 7.1 .1 6.7 -.8 6.3 -1.8 7.5 -3.5 8.6 -5.3 8.5 -6.6 8.4 -8 7.4 -8.9 6.5 -9.8 4.6 -9.8 2.7 -9.7 1.7 -9.3 .7 -8.8 1.3 -7.5 1.9 -6.2 2.1 -4 2.3 -1.8 4 -.6 5.8 .6 7.1 2.4 8.3 4.1 8.4 4.9 8.4 5.6 7.1 5.8 5.9 6 4.7 4.8 3.5 3.5 1.6 3.1 -.3 2.8 -1.9 3.2 -3.5 3.6 -4.6 4.7 -5.6 5.8 -6.6 6 -7.7 6.1 -8.1 5.7 -8.5 5.3 -8.3 4.6 -8.1 3.8 -6.9 2.1 -5.6 .4 -3.9 -.7 -2.3 -1.8 -2.1 -4 -1.9 -6.2 -1.3 -7.4 -.7 -8.6 -1.7 -9.1 -2.8 -9.7 -4.6 -9.8Z"/>
+      <path d="M-8 -7 Q0 -11 8 -7 L6 0 L12 4 L9 10 Q0 6 -9 10 L-12 4 L-6 0Z"/>
+      <path d="M-22 4 Q-17 2 -12 5 L-18 11 M-14 13 L-6 5 L-9 2 M-4 -6 Q0 -7 4 -6 M0 -3 V2 M14 13 L6 5 L9 2 M22 4 Q17 2 12 5 L18 11" stroke="#e1e4d6" stroke-linejoin="round" stroke-width="1.6" fill="none" stroke-linecap="round"/>
     </g>
-    <!-- A continuous rim, six cut petals, and a small central bore. -->
+    <!-- Six impressions around the centre of the two-pin rosette. -->
     <g id="wheel">
-      <circle r="16"/>
-      <circle r="13.15" fill="none" stroke="#f2ede2" stroke-opacity=".78" stroke-width="1.28"/>
-      <g fill="#e8e4dc">
-        <path id="petal" d="M-4 -9.6 Q-3 -12.3 0 -11.2 Q3 -12.3 4 -9.6 Q2 -8.9 2 -7 Q2 -5.3 0 -5.3 Q-2 -5.3 -2 -7 Q-2 -8.9 -4 -9.6Z"/>
+      <circle r="15.9"/>
+      <circle r="13.48" fill="none" stroke="#f1eee7" stroke-width="1.45"/>
+      <g fill="#edeae3" transform="scale(1.03)">
+        <path id="petal" d="M7.7 -3 Q6.8 -3 6.3 -2.4 5.8 -1.9 5.9 .3 6 2.5 6.9 2.8 7.9 3.1 9.1 2.7 10.3 2.3 10.8 1.2 11.2 0 10.8 -1.2 10.3 -2.3 9.5 -2.7 8.6 -3 7.7 -3Z"/>
         <use href="#petal" transform="rotate(60)"/><use href="#petal" transform="rotate(120)"/>
         <use href="#petal" transform="rotate(180)"/><use href="#petal" transform="rotate(240)"/>
         <use href="#petal" transform="rotate(300)"/>
-        <circle r="1.65"/>
       </g>
-      <circle r="3.2" fill="none" stroke="#ece7df" stroke-width="1" stroke-opacity=".68"/>
+      <g fill="none" stroke="#e2ddd5" stroke-width=".82" stroke-linecap="round" opacity=".84">
+        <path id="inner-cut" d="M4.7 -1.8 Q3.4 0 4.7 1.8 M10 -5.35 Q11 -4.6 11.4 -3.4 M10 5.35 Q11 4.6 11.4 3.4"/>
+        <use href="#inner-cut" transform="rotate(60)"/><use href="#inner-cut" transform="rotate(120)"/>
+        <use href="#inner-cut" transform="rotate(180)"/><use href="#inner-cut" transform="rotate(240)"/>
+        <use href="#inner-cut" transform="rotate(300)"/>
+      </g>
+      <circle r="1.86" fill="none" stroke="#eae7df" stroke-width="1.48"/>
     </g>
     <g id="rosette">
       <circle r="44" fill="url(#black)"/>
@@ -219,59 +230,59 @@
   </g>
   <view id="tile-2p" viewBox="112 152 100 140"/>
   <g transform="translate(112 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(50 41) scale(1.563)"/>
-    <use href="#wheel" transform="translate(50 103) scale(1.563)"/>
+    <use href="#wheel" transform="translate(50 39) scale(1.68)"/>
+    <use href="#wheel" transform="translate(50 105) scale(1.68)"/>
   </g>
   <view id="tile-3p" viewBox="224 152 100 140"/>
   <g transform="translate(224 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(27 34) scale(1.125)"/>
-    <use href="#wheel" transform="translate(50 71) scale(1.125)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(73 108) scale(1.125)"/>
+    <use href="#wheel" transform="translate(25 32) scale(1.17)"/>
+    <use href="#wheel" transform="translate(50 71) scale(1.17)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(75 111) scale(1.17)"/>
   </g>
   <view id="tile-4p" viewBox="336 152 100 140"/>
   <g transform="translate(336 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(30 36) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 36) scale(1.125)"/>
-    <use href="#wheel" transform="translate(30 108) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 108) scale(1.125)"/>
+    <use href="#wheel" transform="translate(29 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(29 112) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 112) scale(1.16)"/>
   </g>
   <view id="tile-5p" viewBox="448 152 100 140"/>
   <g transform="translate(448 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(30 35) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 35) scale(1.125)"/>
-    <use href="#wheel" transform="translate(50 71) scale(1.125)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(30 107) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 107) scale(1.125)"/>
+    <use href="#wheel" transform="translate(29 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(50 71) scale(1.16)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(29 111) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 111) scale(1.16)"/>
   </g>
   <view id="tile-6p" viewBox="560 152 100 140"/>
   <g transform="translate(560 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(33 32) scale(1.063)"/>
-    <use href="#wheel" transform="translate(67 32) scale(1.063)"/>
-    <use href="#wheel" transform="translate(33 80) scale(1.063)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(67 80) scale(1.063)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(33 113) scale(1.063)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(67 113) scale(1.063)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(32.5 29) scale(1.095)"/>
+    <use href="#wheel" transform="translate(67.5 29) scale(1.095)"/>
+    <use href="#wheel" transform="translate(32.5 80) scale(1.095)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(67.5 80) scale(1.095)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(32.5 115) scale(1.095)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(67.5 115) scale(1.095)" fill="url(#cinnabar)"/>
   </g>
   <view id="tile-7p" viewBox="672 152 100 140"/>
   <g transform="translate(672 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(24 29) scale(1)"/>
-    <use href="#wheel" transform="translate(50 44) scale(1)"/>
-    <use href="#wheel" transform="translate(76 59) scale(1)"/>
-    <use href="#wheel" transform="translate(34 84) scale(1)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(66 84) scale(1)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(34 115) scale(1)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(66 115) scale(1)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(22 26) scale(1)"/>
+    <use href="#wheel" transform="translate(50 40) scale(1)"/>
+    <use href="#wheel" transform="translate(78 54) scale(1)"/>
+    <use href="#wheel" transform="translate(34 85) scale(1)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(66 85) scale(1)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(34 117) scale(1)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(66 117) scale(1)" fill="url(#cinnabar)"/>
   </g>
   <view id="tile-8p" viewBox="784 152 100 140"/>
   <g transform="translate(784 152)" fill="url(#black)">
-    <use href="#wheel" transform="translate(35 26) scale(0.947)"/>
-    <use href="#wheel" transform="translate(65 26) scale(0.947)"/>
-    <use href="#wheel" transform="translate(35 56) scale(0.947)"/>
-    <use href="#wheel" transform="translate(65 56) scale(0.947)"/>
-    <use href="#wheel" transform="translate(35 86) scale(0.947)"/>
-    <use href="#wheel" transform="translate(65 86) scale(0.947)"/>
-    <use href="#wheel" transform="translate(35 116) scale(0.947)"/>
-    <use href="#wheel" transform="translate(65 116) scale(0.947)"/>
+    <use href="#wheel" transform="translate(34 24) scale(1)"/>
+    <use href="#wheel" transform="translate(66 24) scale(1)"/>
+    <use href="#wheel" transform="translate(34 56) scale(1)"/>
+    <use href="#wheel" transform="translate(66 56) scale(1)"/>
+    <use href="#wheel" transform="translate(34 88) scale(1)"/>
+    <use href="#wheel" transform="translate(66 88) scale(1)"/>
+    <use href="#wheel" transform="translate(34 120) scale(1)"/>
+    <use href="#wheel" transform="translate(66 120) scale(1)"/>
   </g>
   <view id="tile-9p" viewBox="896 152 100 140"/>
   <g transform="translate(896 152)" fill="url(#black)">
@@ -287,11 +298,11 @@
   </g>
   <view id="tile-5pr" viewBox="1008 152 100 140"/>
   <g transform="translate(1008 152)" fill="url(#cinnabar)">
-    <use href="#wheel" transform="translate(30 35) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 35) scale(1.125)"/>
-    <use href="#wheel" transform="translate(50 71) scale(1.125)" fill="url(#cinnabar)"/>
-    <use href="#wheel" transform="translate(30 107) scale(1.125)"/>
-    <use href="#wheel" transform="translate(70 107) scale(1.125)"/>
+    <use href="#wheel" transform="translate(29 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 34) scale(1.16)"/>
+    <use href="#wheel" transform="translate(50 71) scale(1.16)" fill="url(#cinnabar)"/>
+    <use href="#wheel" transform="translate(29 111) scale(1.16)"/>
+    <use href="#wheel" transform="translate(71 111) scale(1.16)"/>
     <circle cx="12" cy="71" r="4.4"/>
   </g>
   <view id="tile-1s" viewBox="0 304 100 140"/>
@@ -300,73 +311,73 @@
   </g>
   <view id="tile-2s" viewBox="112 304 100 140"/>
   <g transform="translate(112 304)" fill="url(#bamboo)">
-    <use href="#cane" transform="translate(50 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(50 102) scale(1.04 1.05)"/>
+    <use href="#cane" transform="translate(50 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(50 106) scale(1.1 1.12)"/>
   </g>
   <view id="tile-3s" viewBox="224 304 100 140"/>
   <g transform="translate(224 304)" fill="url(#bamboo)">
-    <use href="#cane" transform="translate(50 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(27 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(73 102) scale(1.04 1.05)"/>
+    <use href="#cane" transform="translate(50 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(21 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(79 106) scale(1.1 1.12)"/>
   </g>
   <view id="tile-4s" viewBox="336 304 100 140"/>
   <g transform="translate(336 304)" fill="url(#bamboo)">
-    <use href="#cane" transform="translate(26 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(74 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(26 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(74 102) scale(1.04 1.05)"/>
+    <use href="#cane" transform="translate(27 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(73 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(27 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(73 106) scale(1.1 1.12)"/>
   </g>
   <view id="tile-5s" viewBox="448 304 100 140"/>
   <g transform="translate(448 304)" fill="url(#bamboo)">
-    <use href="#cane" transform="translate(21 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(79 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(21 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(79 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(50 72) scale(1.04 1.05)" fill="url(#cinnabar)"/>
+    <use href="#cane" transform="translate(19 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(19 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(50 73) scale(1.1 1.12)" fill="url(#cinnabar)"/>
   </g>
   <view id="tile-6s" viewBox="560 304 100 140"/>
   <g transform="translate(560 304)" fill="url(#bamboo)">
-    <use href="#cane" transform="translate(20 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(20 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(50 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(50 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(80 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(80 102) scale(1.04 1.05)"/>
+    <use href="#cane" transform="translate(19 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(19 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(50 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(50 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 106) scale(1.1 1.12)"/>
   </g>
   <view id="tile-7s" viewBox="672 304 100 140"/>
   <g transform="translate(672 304)" fill="url(#bamboo)">
-    <use href="#short-cane" transform="translate(50 32)" fill="url(#cinnabar)"/>
-    <use href="#short-cane" transform="translate(23 73)"/>
-    <use href="#short-cane" transform="translate(23 114)"/>
-    <use href="#short-cane" transform="translate(50 73)"/>
-    <use href="#short-cane" transform="translate(50 114)"/>
-    <use href="#short-cane" transform="translate(77 73)"/>
-    <use href="#short-cane" transform="translate(77 114)"/>
+    <use href="#short-cane" transform="translate(50 28) scale(1.07 1.09)" fill="url(#cinnabar)"/>
+    <use href="#short-cane" transform="translate(22 72) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(22 116) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(50 72) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(50 116) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(78 72) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(78 116) scale(1.07 1.09)"/>
   </g>
   <view id="tile-8s" viewBox="784 304 100 140"/>
   <g transform="translate(784 304)" fill="url(#bamboo)">
-    <use href="#bridge" transform="translate(50 41)"/>
-    <use href="#bridge" transform="translate(50 102) scale(1 -1)"/>
+    <use href="#bridge" transform="translate(50 41) scale(1.06 1.09)"/>
+    <use href="#bridge" transform="translate(50 104) scale(1.06 -1.09)"/>
   </g>
   <view id="tile-9s" viewBox="896 304 100 140"/>
   <g transform="translate(896 304)" fill="url(#bamboo)">
-    <use href="#short-cane" transform="translate(23 32)"/>
-    <use href="#short-cane" transform="translate(23 73)"/>
-    <use href="#short-cane" transform="translate(23 114)"/>
-    <use href="#short-cane" transform="translate(50 32)" fill="url(#cinnabar)"/>
-    <use href="#short-cane" transform="translate(50 73)" fill="url(#cinnabar)"/>
-    <use href="#short-cane" transform="translate(50 114)" fill="url(#cinnabar)"/>
-    <use href="#short-cane" transform="translate(77 32)"/>
-    <use href="#short-cane" transform="translate(77 73)"/>
-    <use href="#short-cane" transform="translate(77 114)"/>
+    <use href="#short-cane" transform="translate(22 28) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(22 72) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(22 116) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(50 28) scale(1.07 1.09)" fill="url(#cinnabar)"/>
+    <use href="#short-cane" transform="translate(50 72) scale(1.07 1.09)" fill="url(#cinnabar)"/>
+    <use href="#short-cane" transform="translate(50 116) scale(1.07 1.09)" fill="url(#cinnabar)"/>
+    <use href="#short-cane" transform="translate(78 28) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(78 72) scale(1.07 1.09)"/>
+    <use href="#short-cane" transform="translate(78 116) scale(1.07 1.09)"/>
   </g>
   <view id="tile-5sr" viewBox="1008 304 100 140"/>
   <g transform="translate(1008 304)" fill="url(#cinnabar)">
-    <use href="#cane" transform="translate(21 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(79 41) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(21 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(79 102) scale(1.04 1.05)"/>
-    <use href="#cane" transform="translate(50 72) scale(1.04 1.05)" fill="url(#cinnabar)"/>
+    <use href="#cane" transform="translate(19 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 40) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(19 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(81 106) scale(1.1 1.12)"/>
+    <use href="#cane" transform="translate(50 73) scale(1.1 1.12)" fill="url(#cinnabar)"/>
     <circle cx="50" cy="25" r="4.4"/>
   </g>
   <view id="tile-E" viewBox="0 456 100 140"/>
