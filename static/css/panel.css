@@ -1136,8 +1136,9 @@
     padding-bottom: 10px;
   }
   #paipuLibList {
-    flex: 1 0 auto;
-    overflow: visible;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    scroll-padding-block: 6px;
   }
   .fab-clean {
     background: rgba(248, 113, 113, 0.12);

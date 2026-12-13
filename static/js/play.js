@@ -287,6 +287,7 @@ function render() {
   const canWin = legal.some(a => a.kind === "tsumo" || a.kind === "ron");
   const revealHands = (playShowHiddenHands && gState.hidden_hands) ? gState.hidden_hands : null;
   renderSharedTable("", gState, gState.shanten, gState.waits, gState.at_furiten, canWin, revealHands);
+  if (typeof RankPanel !== "undefined") RankPanel.play(gState);
   syncRevealHandsBtn("playRevealBtn", !!gState.hidden_hands, playShowHiddenHands);
 
   const discards = legal.filter(a => a.kind === "discard");
@@ -495,6 +496,7 @@ function render() {
         · 恶手率 <b>${formatPracticeRate(povRec.mistake_rate)}</b>（${povRec.bad_moves ?? 0} 手）
       </div>`;
     }
+    if (typeof RankPanel !== "undefined") body += RankPanel.final(gState);
     if (gState.game_mode === "4p-red-east") body += `<div class="rank-note">${PRISM_MODE_NOTE}</div>`;
 
     let footerBtns = "";

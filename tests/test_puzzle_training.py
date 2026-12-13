@@ -62,6 +62,14 @@ class DeepAnalysisTests(unittest.TestCase):
         self.assertEqual(len(preview["ranked"]), 5)
         self.bank.model.evaluate_state.assert_called_once()
 
+    def test_cached_comparison_runs_with_preview_original_and_free_choice(self):
+        other = next(o for o in self.puzzle["all_legal"] if o["action_idx"] == 10)
+        self.bank.start_deep_analysis(self.pid, ranked=[dict(other, q=50)], picked_option_key=0)
+        actions = self.bank._pending_jobs[0]["ranked"]
+        self.assertEqual([a["option_key"] for a in actions], [1, 2, 4, 6, 8, 10, 0])
+        self.assertEqual(actions[-2]["q_diff"], 5)
+        self.assertEqual(len(self.puzzle["ranked"]), 5)
+
     def test_after_cache_eviction_recompute_legal_actions_and_ignore_client_scores(self):
         self.bank._job_metas.clear()
         submitted = [dict(o, q=9999) for o in self.puzzle["ranked"]]

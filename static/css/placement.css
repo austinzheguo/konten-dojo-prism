@@ -1,0 +1,122 @@
+/* Public scoreboard, kept separate from Prism's action grades. */
+.rk-panel, .rk-history {
+  --rise: #94e3c2;
+  --fall: #ffada0;
+  --gold: #ffdd9e;
+  --faint: #adc6cd;
+  background: linear-gradient(130deg,#163835,#122e33 64%,#112731);
+  border: 1px solid #39655f;
+  border-radius: 9px;
+  flex: none;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e8f3f3;
+  font-variant-numeric: tabular-nums;
+}
+.rk-panel[hidden] { display:none; }
+#pzPlacement { margin-bottom: 9px; }
+.rk-panel summary, .rk-history summary { cursor:pointer; }
+.rk-main > summary, .rk-history > summary {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  list-style:none;
+  padding:9px 10px;
+  color:var(--faint);
+}
+.rk-main > summary::-webkit-details-marker, .rk-history > summary::-webkit-details-marker { display:none; }
+.rk-main > summary b { font-size:14px; color:var(--gold); letter-spacing:.04em; }
+.rk-main > summary strong, .rk-history > summary span { margin-left:auto; color:var(--rise); font-weight:500; }
+.rk-main > summary::after,.rk-history > summary::after { content:'▸'; }
+.rk-main[open] > summary::after,.rk-history[open] > summary::after { content:'▾'; }
+.rk-body { padding:0 10px 10px; }
+.rk-tabs {
+  display:flex;
+  gap:2px;
+  padding:3px;
+  border-radius:7px;
+  background:#081e25aa;
+  margin-bottom:8px;
+}
+.rk-tabs button, .rk-retry {
+  flex:1;
+  padding:4px 3px;
+  font:inherit;
+  color:#b8d4d3;
+  border:1px solid transparent;
+  border-radius:5px;
+  background:transparent;
+  cursor:pointer;
+  line-height:1.4;
+}
+.rk-tabs button:hover, .rk-retry:hover { color:#fff; background:#23514e; }
+.rk-tabs button[aria-pressed="true"] {
+  background:#285952;
+  color:#ebfff6;
+  border-color:#46786a;
+  font-weight:600;
+}
+.rk-line, .rk-check {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin:7px 0;
+  justify-content:space-between;
+  flex-wrap:wrap;
+}
+.rk-check { justify-content:flex-start; }
+.rk-panel input { accent-color:#77d2b7; margin:0; vertical-align:middle; }
+.rk-line strong,.rk-tip b { color:var(--rise); font-size:13px; }
+.rk-line select {
+  background:#0c252d;
+  color:#e5f4f6;
+  font:inherit;
+  border:1px solid #51817c;
+  border-radius:5px;
+  padding:4px;
+  max-width:100%;
+}
+.rk-panel table,.rk-history table {
+  width:100%;
+  font-size:11.5px;
+  line-height:1.5;
+  border-collapse:collapse;
+}
+.rk-panel :is(th,td), .rk-history :is(th,td) {
+  padding:5px 2px;
+  border-top:1px solid #b6e2e31a;
+  text-align:right;
+  font-weight:500;
+  overflow-wrap:anywhere;
+}
+.rk-panel :is(td,th):first-child, .rk-history :is(td,th):first-child { text-align:left; }
+.rk-panel thead, .rk-history thead { color:var(--faint); }
+.rk-panel .rk-target { background:#a3dbcb0c; }
+.rk-rise { color:var(--rise); }
+.rk-fall { color:var(--fall); }
+.rk-panel small,.rk-history small { font-size:11px; color:var(--faint); }
+.rk-panel p,.rk-history p { margin:6px 0; }
+.rk-panel .rk-warn { color:var(--gold); margin:2px 0; }
+.rk-context { margin-top:6px; }
+.rk-tip { background:#0a232977; border-radius:5px; padding:6px 7px; }
+.rk-try { margin-top:7px; border-top:1px solid #b6e2e324; padding-top:6px; }
+.rk-try summary { color:var(--rise); }
+.rk-panel .rk-counts { font-size:11px; }
+.rk-counts th:last-child { min-width:7.4em; }
+.rk-samples th:first-child { width:40%; }
+.rk-samples td { white-space:nowrap; }
+.rk-bases { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; margin-top:8px; }
+.rk-bases div { padding:4px; text-align:center; border-radius:5px; background:#071f2855; color:var(--faint); }
+.rk-bases b { display:block; color:var(--rise); font-size:15px; }
+.rk-bases div:nth-child(3) b { color:var(--gold); }
+.rk-bases div:last-child b { color:var(--fall); }
+.rk-links { display:flex; gap:12px; margin-top:6px; }
+.rk-links a { color:#9bd5ef; font-size:11px; text-underline-offset:2px; }
+.rk-history { margin:4px 0; }
+.rk-history > summary { padding:6px 8px; flex-wrap:wrap; }
+.rk-history > summary b { color:var(--gold); }
+.rk-history-body { padding:0 6px 7px; }
+.rk-history table { font-size:11px; }
+.rk-history :is(td,th) { padding:4px 1px; }
+.rk-history tr th:first-child { max-width:6.2em; }
+.rk-retry { color:var(--gold); border-color:#786040; padding:2px 3px; }

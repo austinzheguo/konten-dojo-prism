@@ -498,7 +498,9 @@ function renderPaipuLibrary() {
         const sourceNote = e.converted
           ? '<div class="pl-converted">' + (e.seat_detected ? "" : "未识别视角，请选择座位。") +
             "转换牌谱仅重建已知摸牌，未知牌山由本机补全。" + associate + "</div>" : "";
-        badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${renderSeatStats(sObj, current)}${rows}</div>`;
+        const standing = _isTenhouEntry(e) || _isDojoReviewEntry(e) ? "" :
+          `<details class="rk-history" data-seat="${Number(sObj.seat)}"><summary>顺位回顾</summary></details>`;
+        badsHtml = `<div class="pl-bads-box">${sourceNote}${rescore}<div class="pl-seat-pills">${seatPills}</div>${renderSeatStats(sObj, current)}${standing}${rows}</div>`;
       }
       const isTenhou = _isTenhouEntry(e);
       const isDojo = _isDojoReviewEntry(e);
@@ -542,4 +544,5 @@ function renderPaipuLibrary() {
       </div>
     </div>`;
   }).join("");
+  if (typeof RankPanel !== "undefined") RankPanel.attachHistory(listEl);
 }

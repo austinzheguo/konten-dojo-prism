@@ -61,7 +61,7 @@ from review_paipu import evaluate_all_seats, load_paipu_bytes, round_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-APP_VERSION = "4.4.0"
+APP_VERSION = "4.5.0"
 
 
 def _normalize_diffs(diffs: List[str]) -> List[str]:
@@ -1421,6 +1421,21 @@ def api_rescore(req: OpenSavedMajsoulReq):
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+@app.get("/api/paipu/placement/{entry_id}")
+def api_paipu_placement(entry_id: str):
+    """Read one local log on demand. No re-scoring or changes to the index."""
+    import replay_placement
+    try:
+        meta, raw = paipu_store.load_entry_bytes(entry_id)
+        if meta.get("category") != "majsoul":
+            raise ValueError("需要整场牌谱")
+        return replay_placement.summary(raw)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="找不到本地牌谱") from exc
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail="牌谱点数信息不足，无法还原顺位") from exc
+
+
 @app.post("/api/paipu/open_majsoul")
 def api_paipu_open_majsoul(req: OpenSavedMajsoulReq):
     try:
@@ -1538,7 +1553,8 @@ def api_majsoul_load_turn(req: MajsoulLoadTurnReq):
             ev_idx=int(it["ev_idx"]),
             pov_seat=int(job["pov_seat"]),
             wall_mode=w_mode,
-            game_mode=("4p-red-east" if "东风" in str(game.get("room", "")) else "4p-red-half"),
+            game_mode=("4p-red-east" if re.search(r"东风|東風|四人[东東]", str(game.get("room", "")))
+                       else "4p-red-half"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -272,6 +272,7 @@ const decisionReview = (() => {
     function select(id, focus) {
       selections.set(pz, id);
       update(compare(pz,pick,id));
+      if (typeof RankPanel !== "undefined") RankPanel.puzzle(pz,pick);
       body.querySelector(focus)?.focus({preventScroll:true});
     }
     body.onchange = e => {
@@ -285,5 +286,6 @@ const decisionReview = (() => {
     host.closest(".pz-scroll-wrap").scrollTop = 0;
   }
 
-  return {render, compare, describe, visibleFacts, moveName, gapText, detail};
+  function selected(pz,pick) { return compare(pz,pick,selections.get(pz)); }
+  return {render, compare, selected, describe, visibleFacts, moveName, gapText, detail};
 })();

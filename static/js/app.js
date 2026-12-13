@@ -271,6 +271,7 @@ function buildCurrentExportPayload() {
         o.intent = {
           n_rollouts: an.n_rollouts,
           n_attempted: an.n_attempted,
+          placement: an.placement,
           perspective: an.perspective,
           mean_delta_se: an.mean_delta_se,
           wins: an.wins,
@@ -635,6 +636,7 @@ async function applyImportedJson(data, targetTab = null) {
       : ranked.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
     const stageKey = data.stage_key || (String(data.stage || "").includes("序") || String(data.stage || "").includes("前") ? "early" : (String(data.stage || "").includes("终") || String(data.stage || "").includes("后") ? "late" : "mid"));
 
+    if (typeof Placement !== "undefined") Placement.validateArchive(restoredAnalysis);
     beginPuzzleImport();
     pzNumChoices = free ? 0 : [2, 4].includes(data.requested_num_choices)
       ? data.requested_num_choices : (options.length === 2 ? 2 : 4);
@@ -763,7 +765,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (activeTab !== "puzzle" || !pzData) return;
-  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button, .decision-review button")) return;
+  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button, .decision-review button, .rk-panel button")) return;
   const k = e.key.toUpperCase();
   if (!pzRevealed) {
     if (isFreePuzzle()) return;

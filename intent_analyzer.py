@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import riichienv
 
+from board_utils import seats_by_rank
 from rollout_hands import PublicRolloutSampler, original_hand_world
 
 from prism_engine import (
@@ -281,6 +282,10 @@ def _summarize_rollout_stats(
     is_oya: bool,
 ) -> Dict[int, Dict[str, Any]]:
     out: Dict[int, Dict[str, Any]] = {}
+    # Older aggregate stats lack ranks. They cannot be inferred from the
+    # POV's own point changes, and comparisons require every option.
+    have_ranks = all("rank_counts" in row and sum(row["rank_counts"]) == len(row["round_deltas"])
+                     for row in stats.values())
     for opt in ranked_options:
         aidx = opt["action_idx"]
         st = stats[aidx]
@@ -328,6 +333,15 @@ def _summarize_rollout_stats(
             "top_yaku": top_yaku,
             "is_fold": n >= 40 and win_rate < 6.0 and deal_in_rate <= 12.0,
         }
+        if have_ranks:
+            # Copy counts so subsequent chunks cannot change an earlier preview.
+            entry["placement"] = {
+                "counts": list(st["rank_counts"]),
+                "paired": {
+                    str(other): [st["only_fourth"][other], row["only_fourth"][aidx]]
+                    for other, row in stats.items() if other != aidx
+                },
+            }
         entry.update(static_info.get(aidx, {}))
         out[aidx] = entry
     return out
@@ -337,15 +351,24 @@ def _empty_stats():
     return {
         "attempted": 0, "hand_points": [], "deal_ins": 0, "win_pts_list": [],
         "round_deltas": [], "riichis": 0, "calls": 0, "yaku_cnt": Counter(),
+        "rank_counts": [0, 0, 0, 0], "only_fourth": Counter(),
     }
 
 
 def _collect_paired_world(stats, games):
     """An unresolved branch excludes the entire sample from every option."""
-    if len(games) != len(stats) or not all(g["done"] for g in games):
+    if (len(games) != len(stats) or not all(g["done"] for g in games)
+            or {g["opt_idx"] for g in games} != stats.keys()):
         return
+    # Compare alternatives within this exact world. If both finish fourth
+    # (or neither does), that pair contributes no discordant observation.
+    above_fourth = [g["opt_idx"] for g in games if g.get("end_rank") in (1, 2, 3)]
     for g in games:
         total, sample = stats[g["opt_idx"]], g["result"]
+        if "end_rank" in g:
+            total["rank_counts"][g["end_rank"] - 1] += 1
+            if g["end_rank"] == 4:
+                total["only_fourth"].update(above_fourth)
         for key in ("hand_points", "win_pts_list", "round_deltas"):
             total[key].extend(sample[key])
         for key in ("deal_ins", "riichis", "calls"):
@@ -619,7 +642,12 @@ def analyze_puzzle_options(
 
                 if pov_dealt_in:
                     st["deal_ins"] += 1
-                st["round_deltas"].append(int(env.scores()[pov_seat]) - g["init_score"])
+                # First hand boundary only. The engine has settled all wins,
+                # accepted riichi sticks and draw payments. Keep absolute seat
+                # order for ties even when the caller rotates the visible board.
+                settled = env.scores()
+                g["end_rank"] = seats_by_rank(settled).index(pov_seat) + 1
+                st["round_deltas"].append(int(settled[pov_seat]) - g["init_score"])
                 if pov_riichi and not g["init_riichi"]:
                     st["riichis"] += 1
                 if pov_called and g["init_calls"] == 0:

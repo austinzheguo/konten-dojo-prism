@@ -239,6 +239,9 @@ async function triggerDeepRollout(perspective = null) {
   const request = ++pzDeepRequest;
   const picked = isFreePuzzle() ? getPickedOptionObj() : null;
   const ranked = displayCandidates();
+  const comparison = typeof decisionReview !== "undefined" &&
+    decisionReview.selected(targetPz,getPickedOptionObj())?.other;
+  if (comparison && !ranked.some(o=>o.action_idx===comparison.action_idx)) ranked.push(comparison);
   const current = currentPerspective(targetPz);
   const desired = (perspective || current) === "original" ? "original" : "public";
   const switching = desired !== current;
@@ -420,6 +423,7 @@ function prevPuzzle() {
 
 function clearPuzzleAnswers() {
   if (typeof decisionReview !== "undefined") decisionReview.render(null);
+  if (typeof RankPanel !== "undefined") RankPanel.puzzle(null,null);
   const verdict = document.getElementById("pzVerdictPill");
   if (verdict) { verdict.className = "verdict-pill"; verdict.textContent = ""; }
   const samples = document.getElementById("pzIntentHint");
@@ -537,7 +541,8 @@ function renderPuzzleStats() {
         + stageLine("call", "鸣牌")
         + stageLine("riichi", "立直")
         + stageLine("defense", "避铳")
-        + stageLine("all_last", "南四"),
+        + stageLine("all_last", "南四")
+        + stageLine("avoid_four", "避四"),
       note: `统计最近 ${PRACTICE_WINDOW_SIZE} 道四选一和自由切新题。四选一遇到只有两三种合法动作时仍计分。导入题和答前看过暗牌的题目不计分。右栏为各场景妙手率。`,
     });
   }
@@ -681,6 +686,7 @@ function renderPuzzle() {
 
   const pickedObj = pzRevealed ? getPickedOptionObj() : null;
   if (typeof decisionReview !== "undefined") decisionReview.render(pzData, pickedObj);
+  if (typeof RankPanel !== "undefined") RankPanel.puzzle(pzData, pickedObj);
 
   // Map discard option pai -> option object
   const discardOptByPai = {};
@@ -858,7 +864,8 @@ function renderPuzzle() {
         deepBtn.className = "pz-deep-btn fab-deep running";
         deepBtn.textContent = "取消精算";
         deepBtn.title = "中止当前深度推演";
-      } else if (canDeep && (samples.min < deepTarget || currentPerspective(pzData) === "archive")) {
+      } else if (canDeep && (samples.min < deepTarget || currentPerspective(pzData) === "archive" ||
+          displayList.some(o => !analysisMap?.[o.action_idx]?.placement))) {
         deepBtn.style.display = "inline-flex";
         deepBtn.className = "pz-deep-btn fab-deep";
         deepBtn.textContent = `${deepTarget}盘精算`;

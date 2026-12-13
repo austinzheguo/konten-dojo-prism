@@ -43,7 +43,7 @@ class PuzzleBank:
     ROLLOUTS_BY_CHOICES_GPU = {0: 80, 2: 100, 4: 80}
     DEEP_ROLLOUTS_CPU = 200
     DEEP_ROLLOUTS_GPU = 500
-    SCENARIO_KEYS = ("all", "efficiency", "call", "riichi", "defense", "all_last")
+    SCENARIO_KEYS = ("all", "efficiency", "call", "riichi", "defense", "all_last", "avoid_four")
     SCENARIO_CN = {
         "all": "综合随机",
         "efficiency": "牌效何切",
@@ -51,6 +51,7 @@ class PuzzleBank:
         "riichi": "立直抉择",
         "call": "鸣牌判断",
         "all_last": "南四决胜",
+        "avoid_four": "南四避四",
     }
     LEGACY_STAGE_MAP = {"early": "efficiency", "mid": "all", "late": "defense"}
 
@@ -65,6 +66,7 @@ class PuzzleBank:
         self.lock = threading.Lock()
         self.model = PrismModel.get()
         self.pool: Dict[str, List[dict]] = {k: [] for k in self.SCENARIO_KEYS}
+        self._last_avoid_rank = None
 
         # Background worker state: analyzes current puzzle first (with instant cancellation on next-puzzle),
         # then pre-warms a small queue of ready puzzles for the active (scenario, num_choices)
@@ -362,6 +364,13 @@ class PuzzleBank:
             tags.append("defense")
         if is_all_last:
             tags.append("all_last")
+            # The rotated public board already accounts for accepted riichi
+            # deposits and breaks ties in original seat order.
+            ranks = board.get("seat_ranks")
+            if ranks and ranks[0] in (3, 4):
+                fourth, third = sorted(board["scores"])[:2]
+                if third - fourth <= 8000:
+                    tags.append("avoid_four")
         if is_eff:
             tags.append("efficiency")
 
@@ -419,8 +428,8 @@ class PuzzleBank:
 
     @staticmethod
     def _sample_kyoku_init(target_scenario: Optional[str] = None) -> dict:
-        """Sample realistic Hanchan round conditions; force South 4 when practicing 南四决胜."""
-        r = 0.95 if target_scenario == "all_last" else random.random()
+        """Sample round conditions, targeting South 4 for both final-hand drills."""
+        r = 0.95 if target_scenario in ("all_last", "avoid_four") else random.random()
         honba = random.choices([0, 1, 2], weights=[68, 24, 8])[0]
         kyotaku = random.choices([0, 1, 2], weights=[76, 18, 6])[0]
         total = 100000 - kyotaku * 1000
@@ -440,7 +449,19 @@ class PuzzleBank:
                             break
             return scores
 
-        if r < 0.40:
+        if target_scenario == "avoid_four":
+            # Work in hundreds. Reserve room for two scores at least as high
+            # as third, so no rebalancing can distort the requested gap.
+            units = total // 100
+            gap = random.randint(0, 80)
+            fourth = random.randint(95, min(220, (units - 3 * gap) // 4))
+            third = fourth + gap
+            upper = units - third - fourth
+            second = random.randint(max(third, 230), upper // 2)
+            scores = [100 * x for x in (upper - second, second, third, fourth)]
+            random.shuffle(scores)
+            round_wind, oya = 1, 3
+        elif r < 0.40:
             round_wind = 0
             oya = random.choices([0, 1, 2, 3], weights=[35, 25, 20, 20])[0]
             if oya == 0 and (honba == 0 or random.random() < 0.55):
@@ -480,6 +501,7 @@ class PuzzleBank:
         "riichi": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
         "call": [4, 5, 6, 7, 8, 9, 10],
         "all_last": [5, 6, 7, 8, 9, 10, 11, 12, 13],
+        "avoid_four": [5, 6, 7, 8, 9, 10, 11, 12, 13],
     }
     SCENARIO_MIN_TURN = {
         "all": 4,
@@ -488,6 +510,7 @@ class PuzzleBank:
         "riichi": 4,
         "call": 4,
         "all_last": 5,
+        "avoid_four": 5,
     }
     MIN_COLLECT_TURN = 3
 
@@ -659,8 +682,16 @@ class PuzzleBank:
     def _take_snapshot(self, stage: str, index: int) -> dict:
         """Consume a shared snapshot across its scenario pools under self.lock."""
         selected = self.pool[stage][index]
-        for pool in self.pool.values():
-            pool[:] = [item for item in pool if item is not selected]
+        if stage == "avoid_four":
+            self._last_avoid_rank = selected["board"]["seat_ranks"][0]
+        seed = selected["replay"].get("seed")
+        for key, pool in self.pool.items():
+            if (stage == "avoid_four" or key == "avoid_four") and seed is not None:
+                # Don't offer the same South 4 hand from the rival's seat
+                # after the user has already seen one player's hidden tiles.
+                pool[:] = [item for item in pool if item["replay"].get("seed") != seed]
+            else:
+                pool[:] = [item for item in pool if item is not selected]
         return selected
 
     def _pop_matching(
@@ -677,11 +708,14 @@ class PuzzleBank:
             dist = abs(item["turn"] - target_turn) if target_turn is not None else 0
             if max_turn_diff is not None and dist > max_turn_diff:
                 continue
-            cands.append((dist, random.random(), i))
+            # Prefer switching between defending third and chasing from fourth
+            # when possible. Never simulate an extra batch just to switch sides.
+            repeat = stage == "avoid_four" and item["board"]["seat_ranks"][0] == self._last_avoid_rank
+            cands.append((repeat, dist, random.random(), i))
         if not cands:
             return None
         cands.sort()
-        return self._take_snapshot(stage, cands[0][2])
+        return self._take_snapshot(stage, cands[0][-1])
 
     @staticmethod
     def _puzzle_candidates(candidates: List[dict]) -> List[dict]:
@@ -1115,7 +1149,8 @@ class PuzzleBank:
         if cached_ranked is not None:
             # Never drop an imported mistake, even when it ranked below the
             # preview's normal cutoff. Keep cache entries immutable across retries.
-            requested = {o["option_key"] for o in cached_ranked}
+            # Keep the optional comparison selected after answering, too.
+            requested.update(o["option_key"] for o in cached_ranked)
         elif not requested:
             requested = {o["option_key"] for o in legal[:4]}
         if picked_option_key is not None:
