@@ -10,7 +10,7 @@ const storage = new Map();
 const ui = vm.createContext({
   window: { addEventListener() {} },
   document: {
-    addEventListener() {},
+    addEventListener(type, handler) { if (type === "keydown") this.onkeydown = handler; },
     getElementById: id => nodes[id] ??= { style: {}, addEventListener() {} },
   },
   localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v) },
@@ -280,5 +280,130 @@ test("late puzzle and mistake responses cannot overwrite a newly imported questi
     assert.equal(run("pzData.mode"), "free");
     assert.equal(run("msJob"), null);
     assert.equal(nodes.genPuzzleBtn.disabled, false);
+  }
+});
+
+const snapshot = () => JSON.parse(JSON.stringify(ui.buildCurrentExportPayload().payload));
+
+async function comparisonFixture(n) {
+  await ui.applyImportedJson(freeSnapshot(), "puzzle");
+  const legal = [
+    {action_idx:0, pai:"1m", q:1, shanten:0, ukeire:3, ukeire_kinds:2,
+      effective_tiles:[{pai:"2p",rem:2},{pai:"5p",rem:1}], genbutsu_vs:[1,3], discard_furiten:false},
+    {action_idx:4, pai:"5m", q:.9, shanten:1, ukeire:1, ukeire_kinds:1,
+      effective_tiles:[{pai:"E",rem:1}], genbutsu_vs:[]},
+    {action_idx:5, pai:"6m", q:.8},
+    {action_idx:34, pai:"5mr", q:.7, consumed:[], tsumogiri:true, shanten:0, ukeire:0, ukeire_kinds:0,
+      effective_tiles:[], genbutsu_vs:[2], discard_furiten:true},
+    {action_idx:104, pai:"5m", q:.6, mjai_type:"reach"},
+    {action_idx:6, pai:"7m", q:-1, is_actual:true},
+  ].map(o => ({mjai_type:"dahai", label:"切 " + o.pai, action_slot:o.action_idx, option_key:o.action_idx, ...o}));
+  const ranked = n === 2 ? [legal[0], legal[5]] : [legal[0], legal[1], legal[2], legal[5]];
+  const options = ranked.slice().reverse().map((o,i) => ({...o, letter:"ABCD"[i]}));
+  ui.fixture = {
+    _imported:false, comparison_partial:false, requested_num_choices:n, mode:n === 0 ? "free" : "single",
+    all_legal:legal, ranked, options,
+    analysis: {0:{perspective:"public", n_rollouts:40, mean_delta:0, shanten:0, ukeire:3}},
+    majsoul_meta:{label:"东2", turn:11, actual:"切 7m", best:"切 1m", q_loss:2, job_id:"local", player_name:"private"},
+  };
+  run("Object.assign(pzData, fixture)");
+  return snapshot();
+}
+
+test("all formats preserve the full legal comparison without adding buttons or rollout candidates", async () => {
+  for (const n of [2,4,0]) {
+    let saved = await comparisonFixture(n);
+    const expected = n === 2 ? [0,6] : [0,4,5,6];
+    for (let pass = 0; pass < 2; pass++) {
+      assert.equal(saved.comparison.partial, false);
+      assert.equal(saved.mortal_options.length, n || 6);
+      assert.equal(saved.comparison.extra_options.length, n ? 6-n : 0);
+      assert.deepEqual(saved.majsoul_meta, {label:"东2", turn:11, actual:"切 7m", best:"切 1m", q_loss:2});
+      await ui.applyImportedJson(saved, "puzzle");
+      const state = JSON.parse(JSON.stringify(run("pzData")));
+      assert.equal(state.comparison_partial, false);
+      assert.deepEqual(state.ranked.map(o => o.action_idx), expected);
+      assert.deepEqual(state.options.map(o => o.action_idx), expected.slice().reverse());
+      assert.equal(state.options.map(o => o.letter).join(""), n === 2 ? "AB" : "ABCD");
+      assert.equal(state.ranked.at(-1).is_actual, true);
+      assert.deepEqual(state.all_legal.map(o => o.action_idx), [0,4,5,34,104,6]);
+      const [first, regular,, red, reach] = state.all_legal;
+      assert.deepEqual(first.effective_tiles, [{pai:"2p",rem:2},{pai:"5p",rem:1}]);
+      assert.deepEqual(first.genbutsu_vs, [1,3]);
+      assert.equal(first.discard_furiten, false);
+      assert.equal(regular.pai, "5m");
+      assert.deepEqual(regular.genbutsu_vs, []);
+      assert.equal(regular.discard_furiten, undefined);
+      assert.equal(red.pai, "5mr");
+      assert.equal(red.tsumogiri, true);
+      assert.equal(red.shanten, 0);
+      assert.equal(red.ukeire, 0);
+      assert.equal(red.ukeire_kinds, 0);
+      assert.deepEqual(red.effective_tiles, []);
+      assert.equal(red.discard_furiten, true);
+      assert.equal(reach.mjai_type, "reach");
+      assert.equal(state.analysis[0].mean_delta, 0);
+      saved = snapshot();
+    }
+  }
+});
+
+test("partial archives stay partial and unknown counts stay unknown across repeated saves", async () => {
+  const old = await comparisonFixture(2);
+  delete old.comparison;
+  old.mortal_options[1].ukeire = null;
+  old.mortal_options[1].shanten = null;
+  let data = old;
+  for (let i = 0; i < 3; i++) {
+    await ui.applyImportedJson(data, "puzzle");
+    assert.equal(run("pzData.comparison_partial"), true);
+    assert.equal(run("pzData.all_legal.length"), 2);
+    assert.equal(run("pzData.all_legal[1].ukeire"), undefined);
+    assert.equal(run("pzData.all_legal[1].shanten"), undefined);
+    data = snapshot();
+    assert.equal(data.comparison.partial, true);
+  }
+});
+
+test("distinct red and regular calls sharing one action slot survive the comparison extension", async () => {
+  const saved = await comparisonFixture(2);
+  const [ordinary, red] = saved.comparison.extra_options;
+  Object.assign(ordinary, {mjai_type:"chi", action_slot:38, pai:"3m", consumed:["4m","5m"]});
+  Object.assign(red, {mjai_type:"chi", action_slot:38, pai:"3m", consumed:["4m","5mr"]});
+  await ui.applyImportedJson(saved, "puzzle");
+  const calls = snapshot().comparison.extra_options.filter(o => o.action_slot === 38);
+  assert.deepEqual(calls.map(o => o.consumed), [["4m","5m"],["4m","5mr"]]);
+});
+
+test("invalid comparison IDs, tiles, count and seat data are rejected before replacing the puzzle", async () => {
+  const valid = await comparisonFixture(2);
+  const current = run("pzData");
+  for (const corrupt of [
+    c => c.extra_options.push({...c.extra_options[0]}),
+    c => c.choice_keys[0] = c.choice_keys[1],
+    c => c.legal_keys[0] = -1,
+    c => c.extra_options[0].action_idx = "0);alert(1)",
+    c => c.extra_options[0].pai = "<img src=x>",
+    c => c.extra_options[0].consumed = ["4m", "<svg>"],
+    c => c.extra_options[0].effective_tiles = [{pai:"2m",rem:7}],
+    c => c.extra_options[0].effective_tiles = [{pai:"2m",rem:2}],
+    c => c.extra_options[0].genbutsu_vs = [0],
+    c => c.extra_options[0].discard_furiten = "false",
+  ]) {
+    const data = JSON.parse(JSON.stringify(valid));
+    corrupt(data.comparison);
+    await assert.rejects(ui.applyImportedJson(data, "puzzle"), /何切存档/);
+    assert.equal(run("pzData"), current);
+  }
+});
+
+test("Enter and Space on a comparison button stay in the current puzzle", async () => {
+  await ui.applyImportedJson(freeSnapshot(), "puzzle");
+  ui.answerFreeAction(1);
+  for (const key of ["Enter", " "]) {
+    ui.document.onkeydown({
+      key, target:{ closest: selector => selector.split(", ").includes(".decision-review button") },
+      preventDefault() { assert.fail("the shortcut intercepted a comparison button"); },
+    });
   }
 });

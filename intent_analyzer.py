@@ -105,8 +105,10 @@ def compute_discard_ukeire(
     discard_pai: str,
     include_tiles: bool = False,
     visible: Optional[List[int]] = None,
+    *,
+    include_furiten: bool = False,
 ) -> Dict[str, Any]:
-    """Exact 0ms post-discard shanten and remaining unseen effective tile count (ukeire)."""
+    """Post-discard shanten, unseen effective tiles and optional discard furiten."""
     hand = list(board.get("human_hand", []))
     if discard_pai in hand:
         hand.remove(discard_pai)
@@ -129,16 +131,30 @@ def compute_discard_ukeire(
         used_cnt[t34] += 1
 
     base_sh = int(riichienv.calculate_shanten(tiles_136))
+    check_furiten = include_furiten and base_sh == 0
+    discard_furiten = False
+    if check_furiten:
+        # Called discards still count for furiten. Red and ordinary fives
+        # are the same wait, even when the discard under consideration is red.
+        river = (board.get("discards") or [[]])[0]
+        discards = {_mjai_to_t34(d["pai"]) for d in river}
+        discards.add(_mjai_to_t34(discard_pai))
     ukeire = 0
     kinds = 0
     eff_tiles = []
     test_tiles = tiles_136 + [0]
     for t34 in range(34):
         rem = 4 - visible[t34]
-        if rem <= 0 or used_cnt[t34] >= 4:
+        if used_cnt[t34] >= 4 or (rem <= 0 and not check_furiten):
             continue
         test_tiles[-1] = t34 * 4 + used_cnt[t34]
         if int(riichienv.calculate_shanten(test_tiles)) < base_sh:
+            # A fully visible wait cannot improve ukeire, but it can still
+            # cause discard furiten on the other side of a multi-sided wait.
+            if check_furiten and t34 in discards:
+                discard_furiten = True
+            if rem <= 0:
+                continue
             ukeire += rem
             kinds += 1
             if include_tiles:
@@ -147,6 +163,8 @@ def compute_discard_ukeire(
     res: Dict[str, Any] = {"shanten": base_sh, "ukeire": ukeire, "ukeire_kinds": kinds}
     if include_tiles:
         res["tiles"] = eff_tiles
+    if check_furiten:
+        res["discard_furiten"] = discard_furiten
     return res
 
 

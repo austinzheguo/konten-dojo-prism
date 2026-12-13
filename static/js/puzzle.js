@@ -418,6 +418,20 @@ function prevPuzzle() {
   restorePuzzleFromHistory(pzHistIdx - 1);
 }
 
+function clearPuzzleAnswers() {
+  if (typeof decisionReview !== "undefined") decisionReview.render(null);
+  const verdict = document.getElementById("pzVerdictPill");
+  if (verdict) { verdict.className = "verdict-pill"; verdict.textContent = ""; }
+  const samples = document.getElementById("pzIntentHint");
+  if (samples) samples.textContent = "";
+  const deepBtn = document.getElementById("pzDeepBtn");
+  if (deepBtn) deepBtn.style.display = "none";
+  const answer = document.getElementById("pzAnswerPanel");
+  if (answer) answer.innerHTML = "";
+  const wrap = answer?.closest?.(".pz-scroll-wrap");
+  if (wrap) wrap.scrollTop = 0;
+}
+
 async function loadPuzzle(forceNew = false) {
   if (pzLoading) return;
   syncCurrentPuzzleHistory();
@@ -436,6 +450,7 @@ async function loadPuzzle(forceNew = false) {
   stopPuzzlePoll();
   stopDeepRolloutPoll(true);
   const generation = ++pzLoadGeneration;
+  clearPuzzleAnswers();
   pzLoading = true;
   const btn = document.getElementById("genPuzzleBtn");
   btn.textContent = "生成中…";
@@ -665,6 +680,7 @@ function renderPuzzle() {
   }
 
   const pickedObj = pzRevealed ? getPickedOptionObj() : null;
+  if (typeof decisionReview !== "undefined") decisionReview.render(pzData, pickedObj);
 
   // Map discard option pai -> option object
   const discardOptByPai = {};
@@ -865,7 +881,7 @@ function renderPuzzle() {
     const weights = mode === "weight" ? candidateWeights(displayList, legacy) : [];
     html += puzzleMetricControls(mode, legacy);
     if (analysisMap || canDeep) html += perspectiveControls(canDeep, isDeepRunning);
-    if (freeMode) {
+    if (freeMode && (legacy || typeof decisionReview === "undefined")) {
       const otherGood = allPool.filter(opt => gradeOf(opt).kind === "ok" &&
         !displayList.some(shown => shown.action_idx === opt.action_idx));
       if (otherGood.length) html += `<div class="intent-samples">其他妙手 · ${otherGood.map(o => paipuHtml(o.label)).join("、")}</div>`;
@@ -949,7 +965,7 @@ function renderPuzzle() {
       const prTxt = (Array.isArray(pr) && pr.length === 2) ? `${pr[0]}/${pr[1]} 盘` : "初步结果";
       html += `<div class="intent-loading">推演中（${prTxt}），精算补全中…</div>`;
     }
-    if (pzData.majsoul_meta && pzData.majsoul_meta.actual) {
+    if (pzData.majsoul_meta?.actual && (legacy || typeof decisionReview === "undefined" || !displayList.some(o => o.is_actual))) {
       const m = pzData.majsoul_meta;
       const actual = displayList.find(o => o.is_actual);
       const qTxt = actual && !legacy && mode === "rating"

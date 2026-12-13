@@ -284,19 +284,35 @@ class PuzzleBank:
         return s if s in cls.SCENARIO_KEYS else "all"
 
     @staticmethod
-    def _opp_genbutsu_set(kyoku_slice: Optional[List[dict]], target_seat: int) -> set:
-        safe = set()
-        if not kyoku_slice:
-            return safe
-        r_seen = False
-        for e in kyoku_slice:
+    def _public_genbutsu(kyoku_slice: Optional[List[dict]]) -> Tuple[List[set], set]:
+        """Own rivers plus resolved discards after riichi, in absolute seat order."""
+        safe = [set() for _ in range(4)]
+        declared, accepted = set(), set()
+        pending = None
+        for e in kyoku_slice or ():
             et = e.get("type")
-            if et == "reach" and e.get("actor") == target_seat:
-                r_seen = True
-            elif et == "dahai":
-                if e.get("actor") == target_seat or r_seen:
-                    safe.add(mjai_to_deaka(str(e.get("pai", ""))))
-        return safe
+            # Seeing the tile is not proof that a riichi player let it pass.
+            # Wait for the claim window to close. A dora marker alone cannot
+            # settle it. A called tile stays in the discarder’s river.
+            if pending and et in ("tsumo", "chi", "pon", "daiminkan", "dahai", "reach_accepted"):
+                owner, tile = pending
+                for seat in accepted:
+                    safe[seat].add(tile)
+                if owner in declared:
+                    accepted.add(owner)
+                pending = None
+            actor = e.get("actor")
+            if actor not in range(4):
+                continue
+            if et == "reach":
+                declared.add(actor)
+            elif et == "reach_accepted":
+                accepted.add(actor)
+            elif et == "dahai" and e.get("pai"):
+                tile = mjai_to_deaka(e["pai"])
+                safe[actor].add(tile)
+                pending = (actor, tile)
+        return safe, accepted
 
     @classmethod
     def _classify_scenarios(
@@ -330,7 +346,8 @@ class PuzzleBank:
             and int(riichienv.calculate_shanten(list(env.hands[p]))) >= 1
         ):
             my_hand_norm = {mjai_to_deaka(tile136_to_mjai(t)) for t in env.hands[p]}
-            common_safe = set.intersection(*(cls._opp_genbutsu_set(kyoku_slice, o) for o in threat_opps))
+            safe, _ = cls._public_genbutsu(kyoku_slice)
+            common_safe = set.intersection(*(safe[o] for o in threat_opps))
             is_defense = not (my_hand_norm & common_safe)
 
         is_all_last = int(env.round_wind) == 1 and int(env.kyoku_idx) == 3
@@ -815,11 +832,25 @@ class PuzzleBank:
         max_q = all_cands[0]["q"]
         n_rollouts = self._rollouts_for_choices(num_choices)
         vis_counts = count_visible_tiles(board)
+        safe, riichi = self._public_genbutsu(kyoku_events)
+        discard_info = {}
 
         def _build_opt(c: dict, rank_idx: int, rel_p: float) -> dict:
             opt = self._rollout_option(c, max_q)
             if opt["mjai_type"] in ("dahai", "reach") and opt["pai"]:
-                opt.update(compute_discard_ukeire(board, opt["pai"], visible=vis_counts))
+                # Ranking, declaring riichi and discarding a red copy do not
+                # change the post-discard shape or the number of unseen tiles.
+                face = mjai_to_deaka(opt["pai"])
+                if face not in discard_info:
+                    info = compute_discard_ukeire(board, opt["pai"], include_tiles=True,
+                                                  visible=vis_counts, include_furiten=True)
+                    info["effective_tiles"] = info.pop("tiles")
+                    info["genbutsu_vs"] = sorted(
+                        (seat - pov_seat) % 4 for seat in riichi
+                        if seat != pov_seat and face in safe[seat]
+                    )
+                    discard_info[face] = info
+                opt.update(discard_info[face])
             return {
                 **opt,
                 "rank": rank_idx + 1,

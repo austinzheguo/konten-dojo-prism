@@ -189,6 +189,19 @@ function _buildUnifiedBaseSnapshot(board, meta) {
   };
 }
 
+// Keep only the information needed to display the original decision. A saved
+// puzzle is independent of the local import queue and its transient job IDs.
+function puzzleOrigin(meta) {
+  if (!meta || typeof meta.actual !== "string") return undefined;
+  return {
+    actual: meta.actual,
+    label: typeof meta.label === "string" ? meta.label : undefined,
+    best: typeof meta.best === "string" ? meta.best : undefined,
+    turn: Number.isInteger(meta.turn) && meta.turn >= 0 ? meta.turn : undefined,
+    q_loss: Number.isFinite(meta.q_loss) && meta.q_loss >= 0 ? meta.q_loss : undefined,
+  };
+}
+
 function buildCurrentExportPayload() {
   const now = new Date();
   const tsDisplay = `${now.getFullYear()}-${_pad2(now.getMonth()+1)}-${_pad2(now.getDate())} ${_pad2(now.getHours())}:${_pad2(now.getMinutes())}:${_pad2(now.getSeconds())}`;
@@ -223,15 +236,15 @@ function buildCurrentExportPayload() {
     payload.score_version = pzData._imported ? pzData.score_version : PRISM_SCORE_VERSION;
     payload.stage = pzData.stage_cn;
     payload.stage_key = pzData.stage;
-    // Keep the konten-dojo-v2 wire keys so older tools can read these snapshots.
-    // Free choice can include an answer outside the usual top four.
-    const exportedOptions = isFreePuzzle() && pzData.all_legal?.length ? pzData.all_legal : (pzData.ranked || []);
-    payload.ranked_count = pzData.ranked?.length;
-    if (isFreePuzzle()) payload.ranked_keys = pzData.ranked?.map(o => o.action_idx);
-    payload.mortal_options = exportedOptions.map((item, index) => {
+    payload.majsoul_meta = puzzleOrigin(pzData.majsoul_meta);
+    const ranked = pzData.ranked || [];
+    const legal = pzData.all_legal?.length ? pzData.all_legal : ranked;
+    const legalById = new Map(legal.map(o => [o.action_idx, o]));
+    const saveOption = (item, index) => {
       const an = pzData.analysis ? pzData.analysis[String(item.action_idx)] : null;
+      const facts = legalById.get(item.action_idx) || item;
       const o = {
-        letter: letterByAction[item.action_idx] || (isFreePuzzle() ? String(index + 1) : null),
+        letter: letterByAction[item.action_idx] || (isFreePuzzle() ? item.letter || String(index + 1) : null),
         action_idx: item.action_idx,
         option_key: item.option_key ?? item.action_idx,
         action_slot: item.action_slot,
@@ -247,6 +260,12 @@ function buildCurrentExportPayload() {
         q_diff: item.q_diff,
         is_best: !!item.is_best,
         is_worst: !!item.is_worst,
+        shanten: facts.shanten,
+        ukeire: facts.ukeire,
+        ukeire_kinds: facts.ukeire_kinds,
+        effective_tiles: facts.effective_tiles,
+        genbutsu_vs: facts.genbutsu_vs,
+        discard_furiten: facts.discard_furiten,
       };
       if (an) {
         o.intent = {
@@ -269,12 +288,23 @@ function buildCurrentExportPayload() {
           shanten: an.shanten,
           ukeire: an.ukeire,
         };
-      } else if (item.ukeire !== undefined) {
-        o.shanten = item.shanten;
-        o.ukeire = item.ukeire;
       }
       return o;
-    });
+    };
+    // Older readers present every mortal_options entry as a choice. Keep the
+    // comparison-only actions separate and save each concrete action once.
+    const primary = isFreePuzzle() ? legal : ranked;
+    const included = new Set(primary.map(o => o.action_idx));
+    payload.ranked_count = ranked.length;
+    if (isFreePuzzle()) payload.ranked_keys = ranked.map(o => o.action_idx);
+    payload.mortal_options = primary.map(saveOption);
+    payload.comparison = {
+      version: 1,
+      partial: !!pzData.comparison_partial || !pzData.all_legal?.length,
+      legal_keys: legal.map(o => o.action_idx),
+      choice_keys: pzData.options.map(o => o.action_idx),
+      extra_options: legal.filter(o => !included.has(o.action_idx)).map(saveOption),
+    };
     if (isBestWorstPuzzle()) {
       payload.user_choice = pzRevealed && pickedBestObj
         ? {
@@ -424,14 +454,52 @@ async function takeOverPuzzleInPlay() {
   }
 }
 
-function importedPuzzleOptions(raw) {
+function isSavedTile(pai) {
+  return typeof pai === "string" && /^(?:[1-9][mps]|5[mps]r|[ESWNPFC])$/.test(pai);
+}
+
+function importedOptionFacts(o) {
+  // Zero remaining tiles and a missing estimate have very different meanings.
+  const facts = {};
+  for (const [key, min, max] of [["shanten", -1, 13], ["ukeire", 0, 136], ["ukeire_kinds", 0, 34]]) {
+    const value = o[key] ?? o.intent?.[key];
+    if (value == null) continue;
+    if (!Number.isInteger(value) || value < min || value > max) throw new Error("何切存档的向听或进张数无效");
+    facts[key] = value;
+  }
+  if (o.effective_tiles != null) {
+    const tiles = o.effective_tiles;
+    if (!Array.isArray(tiles) || tiles.length > 34 ||
+        tiles.some(t => !isSavedTile(t?.pai) || !Number.isInteger(t.rem) || t.rem < 1 || t.rem > 4) ||
+        new Set(tiles.map(t => deakaPai(t.pai))).size !== tiles.length ||
+        (facts.ukeire_kinds != null && facts.ukeire_kinds !== tiles.length) ||
+        (facts.ukeire != null && facts.ukeire !== tiles.reduce((sum,t) => sum + t.rem, 0))) {
+      throw new Error("何切存档的有效牌列表无效");
+    }
+    facts.effective_tiles = tiles.map(({pai, rem}) => ({pai, rem}));
+  }
+  if (o.genbutsu_vs != null) {
+    const seats = o.genbutsu_vs;
+    if (!Array.isArray(seats) || seats.length > 3 || seats.some(s => ![1, 2, 3].includes(s)) ||
+        new Set(seats).size !== seats.length) throw new Error("何切存档的现物座位无效");
+    facts.genbutsu_vs = seats.slice();
+  }
+  if (o.discard_furiten != null) {
+    if (typeof o.discard_furiten !== "boolean") throw new Error("何切存档的振听标记无效");
+    facts.discard_furiten = o.discard_furiten;
+  }
+  return facts;
+}
+
+function importedPuzzleOptions(raw, extra = false) {
   // Option IDs also occur in inline click handlers. Only accept the IDs our
   // exports use, including numeric fallbacks for older free-choice puzzles.
   const seen = new Set();
   const actions = new Set();
+  if (!Array.isArray(raw) || raw.length > 99) throw new Error("何切存档的选项列表无效");
   return raw.map((o, idx) => {
-    const letter = String(o?.letter || "ABCDEF"[idx] || (idx + 1));
-    if (!/^(?:[A-Z]|[1-9]\d?)$/.test(letter) || seen.has(letter)) {
+    const letter = extra ? undefined : String(o?.letter || "ABCDEF"[idx] || (idx + 1));
+    if (!extra && (!/^(?:[A-Z]|[1-9]\d?)$/.test(letter) || seen.has(letter))) {
       throw new Error("何切存档的选项编号无效或重复");
     }
     seen.add(letter);
@@ -442,18 +510,40 @@ function importedPuzzleOptions(raw) {
     if (o.intent?.top_yaku != null && !Array.isArray(o.intent.top_yaku)) {
       throw new Error("何切存档的役种列表无效");
     }
-    const id = o.action_idx ?? o.option_key ?? idx;
+    const id = o.action_idx ?? o.option_key ?? (extra ? undefined : idx);
     const validId = value => Number.isSafeInteger(value) && value >= 0;
-    if (!validId(id) || actions.has(id) || (o.action_slot != null && !validId(o.action_slot))) {
+    if (!validId(id) || actions.has(id) || (o.option_key != null && o.option_key !== id) ||
+        (o.action_slot != null && !validId(o.action_slot))) {
       throw new Error("何切存档的动作编号无效或重复");
     }
     actions.add(id);
+    if ((o.pai != null && !isSavedTile(o.pai)) ||
+        (o.mjai_type != null && (typeof o.mjai_type !== "string" || !/^[a-z_]{1,24}$/.test(o.mjai_type))) ||
+        (o.tsumogiri != null && typeof o.tsumogiri !== "boolean") ||
+        (o.is_actual != null && typeof o.is_actual !== "boolean")) throw new Error("何切存档的动作无效");
     if (o.consumed != null && (!Array.isArray(o.consumed) || o.consumed.length > 4 ||
-        o.consumed.some(t => typeof t !== "string"))) {
+        o.consumed.some(t => !isSavedTile(t)))) {
       throw new Error("何切存档的副露牌无效");
     }
-    return { ...o, action_idx: id, letter, label: String(o.label ?? ""), q: Number(o.q) };
+    return { ...o, facts: importedOptionFacts(o), action_idx: id, letter, label: String(o.label ?? ""), q: Number(o.q) };
   });
+}
+
+function orderedPuzzleOptions(list, keys) {
+  const byKey = new Map(list.map(o => [o.action_idx, o]));
+  if (byKey.size !== list.length || !Array.isArray(keys) || keys.length !== list.length ||
+      new Set(keys).size !== keys.length || keys.some(k => !byKey.has(k))) {
+    throw new Error("何切存档的推演选项与合法动作不一致");
+  }
+  return keys.map(k => byKey.get(k));
+}
+
+function beginPuzzleImport() {
+  if (activeTab !== "puzzle") switchTab("puzzle", false);
+  syncCurrentPuzzleHistory();
+  stopPuzzlePoll();
+  if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
+  exitMajsoulQueue(true);
 }
 
 async function applyImportedJson(data, targetTab = null) {
@@ -479,11 +569,9 @@ async function applyImportedJson(data, targetTab = null) {
   // Target tab is "puzzle" (何切)
   const rawOpts = Array.isArray(data.mortal_options) && data.mortal_options.length
     ? importedPuzzleOptions(data.mortal_options) : null;
-  if (activeTab !== "puzzle") switchTab("puzzle", false);
-  syncCurrentPuzzleHistory();
-  stopPuzzlePoll();
-  if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
+  const comparison = data.comparison?.version === 1 ? data.comparison : null;
   if (rawOpts) {
+    const extras = comparison ? importedPuzzleOptions(comparison.extra_options, true) : [];
     const board = _boardFromImportedJson(data);
     const legacyScores = data.model !== PRISM_REVIEW_MODEL;
     const bestMax = legacyScores ? LEGACY_BEST_MAX : Q_BEST_MAX;
@@ -491,9 +579,10 @@ async function applyImportedJson(data, targetTab = null) {
     const isBW = data.mode === "best_worst" || (!data.mode && rawOpts.length === 6);
     const restoredAnalysis = {};
     let hasRestoredAnalysis = false;
-    const maxQ = Math.max(...rawOpts.map(o => o.q));
-    const minQ = Math.min(...rawOpts.map(o => o.q));
-    const candidates = rawOpts.sort((a, b) => b.q - a.q).map((o, idx) => {
+    const all = comparison ? orderedPuzzleOptions([...rawOpts, ...extras], comparison.legal_keys) : rawOpts;
+    const maxQ = Math.max(...all.map(o => o.q));
+    const minQ = Math.min(...all.map(o => o.q));
+    const candidates = all.sort((a, b) => b.q - a.q).map((o, idx) => {
       if (o.intent) {
         restoredAnalysis[String(o.action_idx)] = { ...o.intent, action_idx: o.action_idx };
         hasRestoredAnalysis = true;
@@ -516,26 +605,37 @@ async function applyImportedJson(data, targetTab = null) {
         q_diff: Math.max(0, maxQ - o.q),
         is_best: verdictFromQLoss(maxQ - o.q, bestMax) === "ok",
         is_worst: isBW && verdictFromQLoss(o.q - minQ, bestMax) === "ok",
-        shanten: o.shanten !== undefined ? o.shanten : (o.intent ? o.intent.shanten : undefined),
-        ukeire: o.ukeire !== undefined ? o.ukeire : (o.intent ? o.intent.ukeire : undefined),
+        ...o.facts,
       };
     });
-    let ranked = candidates;
-    if (free && Array.isArray(data.ranked_keys)) {
-      const keys = new Set(data.ranked_keys);
-      if (!keys.has(candidates[0].action_idx) || keys.size !== data.ranked_keys.length ||
+    // Restore the displayed subset independently from the full comparison.
+    // Comparison-only actions must not become buttons or extra rollout jobs.
+    const byId = new Map(candidates.map(o => [o.action_idx, o]));
+    let ranked = rawOpts.map(o => byId.get(o.action_idx));
+    const rankedKeys = data.ranked_keys ?? comparison?.choice_keys;
+    if (free && rankedKeys != null) {
+      if (!Array.isArray(rankedKeys)) throw new Error("何切存档的推演选项无效");
+      const keys = new Set(rankedKeys);
+      if (!keys.has(candidates[0].action_idx) || keys.size !== rankedKeys.length ||
           candidates.filter(o => keys.has(o.action_idx)).length !== keys.size) {
         throw new Error("何切存档的推演选项与合法动作不一致");
       }
-      ranked = candidates.filter(o => keys.has(o.action_idx) || o.is_actual);
+      ranked = rankedKeys.map(k => byId.get(k));
+      ranked.push(...candidates.filter(o => o.is_actual && !keys.has(o.action_idx)));
     } else if (free && Number.isInteger(data.ranked_count) && data.ranked_count > 0) {
       // Older snapshots stored the size, but an actual discard may be below the cut.
       ranked = candidates.filter((o, i) => i < data.ranked_count || o.is_actual);
     }
-    const options = ranked.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
+    ranked.sort((a, b) => b.q - a.q);
+    if (!ranked.includes(candidates[0]) || candidates.filter(o => o.is_actual).length > 1 ||
+        candidates.some(o => o.is_actual && !ranked.includes(o))) {
+      throw new Error("何切存档的首选或实战动作与推演选项不一致");
+    }
+    const options = comparison ? orderedPuzzleOptions(ranked, comparison.choice_keys)
+      : ranked.slice().sort((a, b) => String(a.letter).localeCompare(String(b.letter)));
     const stageKey = data.stage_key || (String(data.stage || "").includes("序") || String(data.stage || "").includes("前") ? "early" : (String(data.stage || "").includes("终") || String(data.stage || "").includes("后") ? "late" : "mid"));
 
-    exitMajsoulQueue(true);
+    beginPuzzleImport();
     pzNumChoices = free ? 0 : [2, 4].includes(data.requested_num_choices)
       ? data.requested_num_choices : (options.length === 2 ? 2 : 4);
     document.getElementById("pzChoiceSel").value = String(pzNumChoices);
@@ -552,16 +652,18 @@ async function applyImportedJson(data, targetTab = null) {
       stage_cn: data.stage || "复刻题",
       turn: (data.round && data.round.turn) || 0,
       num_choices: free ? 0 : options.length,
-      shanten: (data.self && data.self.shanten !== undefined) ? data.self.shanten : 0,
+      shanten: Number.isInteger(data.self?.shanten) ? data.self.shanten : undefined,
       waits: (data.self && data.self.waits) || [],
       at_furiten: !!(data.self && data.self.at_furiten),
       board,
       hidden_hands: data.hidden_hands || null,
       ron_tiles: Array.isArray(data.ron_tiles) ? data.ron_tiles : null,
       replay: data.replay || null,
+      majsoul_meta: puzzleOrigin(data.majsoul_meta),
       options,
       ranked,
-      all_legal: free ? candidates : undefined,
+      all_legal: candidates,
+      comparison_partial: comparison?.partial !== false,
       model_tag: data.model || "unknown",
       analysis_status: hasRestoredAnalysis ? "ready" : "none",
       analysis: hasRestoredAnalysis ? restoredAnalysis : null,
@@ -575,7 +677,7 @@ async function applyImportedJson(data, targetTab = null) {
 
   // No mortal_options yet (e.g. exported from 全局) -> convert via /api/import_as_puzzle + rollout!
   if (data.replay && data.replay.seed !== undefined) {
-    exitMajsoulQueue(true);
+    beginPuzzleImport();
     const generation = ++pzLoadGeneration;
     showToast("正在转为当前局面何切并启动推演…");
     const res = await fetch("/api/import_as_puzzle", {
@@ -661,7 +763,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (activeTab !== "puzzle" || !pzData) return;
-  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button")) return;
+  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button, .decision-review button")) return;
   const k = e.key.toUpperCase();
   if (!pzRevealed) {
     if (isFreePuzzle()) return;
@@ -728,7 +830,7 @@ function renderMajsoulQueueBar() {
     : `雀魂复刻 · ${it.label || ""} 第${it.turn || "?"}巡`;
   bar.style.display = "flex";
   bar.innerHTML = `
-    <span class="ms-queue-title" title="${tag}">${tag}</span>
+    <span class="ms-queue-title" title="${paipuHtml(tag)}">${paipuHtml(tag)}</span>
     <span class="ms-queue-btns">
       ${total > 1 ? `<button class="ms-q-btn" onclick="loadMajsoulMistakeItem(${msJobIdx - 1})" ${msJobIdx <= 0 || pzLoading ? "disabled" : ""}>◀</button>` : ""}
       ${total > 1 ? `<button class="ms-q-btn" onclick="loadMajsoulMistakeItem(${msJobIdx + 1})" ${msJobIdx >= total - 1 || pzLoading ? "disabled" : ""}>▶</button>` : ""}
@@ -786,6 +888,7 @@ async function loadMajsoulMistakeItem(idx) {
   const generation = ++pzLoadGeneration;
   const previousIdx = msJobIdx;
   msJobIdx = idx;
+  clearPuzzleAnswers();
   stopPuzzlePoll();
   if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
   pzLoading = true;
