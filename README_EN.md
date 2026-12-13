@@ -79,7 +79,7 @@ Prism scores games locally. Git ignores the `replays/` folder. Check exported fi
 
 ## Read the scores
 
-In `4.5.0`, the `prism-v2` scoring method counts only eligible decisions. For each position, **g = 200 × (raw value of Prism’s top choice − raw value of the move played)**. A raw difference of 0.003 gives a gap of 0.60, graded as room for improvement.
+In `4.7.1`, the `prism-v2` scoring method counts only eligible decisions. For each position, **g = 200 × (raw value of Prism’s top choice − raw value of the move played)**. A raw difference of 0.003 gives a gap of 0.60, graded as room for improvement.
 
 | Gap g | Practice label |
 | --- | --- |
@@ -96,11 +96,17 @@ Use the score for practice. It cannot predict rank or win rate. Before comparing
 
 **Decision comparison (决策对比)** opens after you answer. Compare your original move, your new answer and Prism’s top choice. Pick any other legal action, including near-ties outside the initial choices. A table separates the discard from the riichi decision. Expand the tile details to check unseen copies, discard furiten and safe tiles against specific riichi players. The comparison uses model values and visible information independently of simulation results.
 
+**Personal review (牌谱 → 个人复习)** groups replays by the saved viewpoint's nickname. Check the selected player and games first. See mistakes per opportunity, including declined riichi and calls. Practice across matches in free-choice mode or select close third/fourth-place situations in the final hand or overtime. Successful independent answers schedule the next review in 1, 3, 7, 14 or 30 days. Assisted attempts are separate. Linked reports and their native replays count once per viewpoint. Regrade older replays to include them. Progress stays on the local server.
+
+**Practice history** tracks the last 50 independent answers separately for regular puzzles and win-or-pass decisions. Compare results by action type, number of good choices and availability of costly alternatives. Revealing hidden tiles or taking over before answering, repeating a deal, and questions with only good choices are excluded. Regrade older replays to refresh net changes including accepted riichi deposits, luck estimates and action breakdowns.
+
 **Avoiding fourth (南四避四)** deals South 4 puzzles from third or fourth, with a gap of up to 8,000 points. After answering, open 顺位与避四 to compare the payments needed for a direct hit, ron off another player, or tsumo. Compare placements after the current hand on paired samples. Repeats and extra rounds can still change the final standings. The replay detail view (顺位回顾) shows where you entered or escaped fourth. The [ranked rules](https://mahjongsoul.com/news/46/) and [point tables](https://game8.jp/jantama/631616) inform the separate calculator. Changing your practice rank leaves Prism’s grades intact.
 
 **Simulations** count only settled hands. 收支 averages the change in points from the puzzle position to settlement, including honba and riichi sticks. 和 and 铳 show the shares of settled hands won and dealt into. 打点 averages winning hand values including ippatsu and ura-dora, excluding honba and riichi sticks. It shows “—” if there are no wins.
 
-**Player view (实战视角)** is the default in 4.5.0. The dojo reconstructs hidden hands and the unseen wall from your hand, public actions and visible indicators. It estimates progress using discards from the hand for closed hands and draw counts for open hands. A riichi hand must be in tenpai. Each candidate starts from the same sampled positions. All seats then follow Prism’s top choices. Expand the sample count for the standard error of net points and 95% Wilson intervals for wins and deal-ins. These measure sampling variation only. Opponent hands and play remain approximations.
+**Full match simulation (终局推演)** is optional after answering. Compare the top choice with one alternative. All four seats follow Prism through repeats and extensions. Only pairs with two finished matches count towards final fourth-place rates, average rank points or orbs and the paired standard error of the mean difference. New practice games and Mahjong Soul replays use the simulator's Mahjong Soul rules. Older saves without a ruleset keep the previous Tenhou rules. Changing rank only recalculates points.
+
+**Player view (实战视角)** is the default in 4.7.1. The dojo reconstructs hidden hands and the unseen wall from your hand, public actions and visible indicators. It estimates progress using discards from the hand for closed hands and draw counts for open hands. A riichi hand must be in tenpai. Each candidate starts from the same sampled positions. All seats then follow Prism’s top choices. Expand the sample count for the standard error of net points and 95% Wilson intervals for wins and deal-ins. These measure sampling variation only. The sampler weights riichi waits by the outs visible at declaration. It may overestimate tenpai for open hands near the end of a hand and has limited support for furiten riichi and passed wins.
 
 **Recorded hands (原局手牌)** keeps the three opponents’ hands fixed and shuffles the unseen wall. Click 精算原局手牌 for this hindsight comparison. Both modes stop at the end of the hand and leave your score and takeover settings unchanged. In free choice, use 精算 to include a move missing from the preview.
 

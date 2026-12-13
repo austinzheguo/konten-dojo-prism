@@ -134,6 +134,34 @@ class PaipuImportTests(unittest.TestCase):
             server.api_associate_report(server.AssociateReportReq(entry_id=another["id"], url=LINK))
         self.open.assert_not_called()
 
+    def test_linked_report_survives_native_replacement_and_remains_deduplicated(self):
+        report = server._archive_import(record())["entry"]
+        linked = store.associate_report(report["id"], GAME)
+        payload = json.dumps(dict(uuid=GAME, native=True)).encode()
+        fresh = store.archive_majsoul(payload, dict(pov_seat=2, seats=[dict(seat=2, rank=2)]))
+        self.assertEqual(fresh["id"], report["id"])
+        self.assertEqual(fresh["report_key"], linked["report_key"])
+        self.assertNotIn("converted", fresh)
+        self.assertEqual(server._archive_import(record())["entry"], fresh)
+        self.assertEqual(server._import_remote_replay(LINK, "local")["entry"], fresh)
+        # A conversion that began before replacement must also deduplicate
+        # inside the write lock, after the lookup in the API has happened.
+        self.assertEqual(store.archive_majsoul(b'{"dojo_majsoul":{"seat":2}}', {},
+                                                source_uuid=linked["report_key"]), fresh)
+        self.assertEqual(store.list_entries(), [fresh])
+        self.assertEqual(store.load_entry_bytes(fresh["id"])[1], payload)
+        self.open.assert_not_called()
+
+    def test_local_report_export_with_unknown_seat_does_not_promote_default_east(self):
+        data = record()
+        data.pop("_target_actor")
+        data["dojo_majsoul"] = dict(seat=0, seat_detected=False)
+        first = server._import_local_replay(json.dumps(data).encode())["entry"]
+        self.assertFalse(first["seat_detected"])
+        stored = json.loads(store.load_entry_bytes(first["id"])[1])
+        self.assertNotIn("_target_actor", stored)
+        self.assertFalse(stored["dojo_majsoul"]["seat_detected"])
+
     def test_reject_foreign_hosts_and_redirects(self):
         for url in (LINK.replace(".com/", ".com.invalid/"),
                     LINK.replace(".com/", ".com@invalid.example/"),
@@ -182,6 +210,35 @@ class PaipuImportTests(unittest.TestCase):
                 server._archive_import(record())
         self.assertEqual(err.exception.status_code, 500)
         self.assertEqual(store.list_entries(), [])
+
+    def test_uploaded_tenhou_json_is_not_relabelled_as_a_converted_report(self):
+        data = record()
+        data.update(title=["2026-12-13"], rule={"disp": "四人東風喰赤"})
+        raw = json.dumps(data).encode()
+        entry = server._import_local_replay(raw)["entry"]
+        self.assertEqual((entry["source"], entry["pov_seat"]), ("tenhou", 2))
+        self.assertFalse(entry.get("converted"))
+        game = self.score.call_args.args[0]
+        self.assertEqual((game["ruleset"], game["game_mode"]), ("tenhou", "4p-red-east"))
+        self.assertTrue(server._import_local_replay(raw)["cached"])
+        self.score.assert_called_once()
+        data["rule"]["disp"] = "玉の間東喰赤"
+        entry = server._import_local_replay(json.dumps(data).encode())["entry"]
+        self.assertEqual(entry["source"], "majsoul")
+        self.assertEqual(self.score.call_args.args[0]["ruleset"], "mjsoul")
+
+    def test_compressed_xml_and_plain_xml_share_a_local_entry(self):
+        raw = b"""<mjloggm><GO type="33"/>
+          <INIT seed="3,0,0,0,0,64" ten="250,250,250,250" oya="3"
+                hai0="0" hai1="1" hai2="2" hai3="3"/>
+          <W4/><G4/><RYUUKYOKU sc="250,0,250,0,250,0,250,0"/>
+        </mjloggm>"""
+        import gzip
+        entry = server._import_local_replay(gzip.compress(raw))["entry"]
+        self.assertEqual(entry["source"], "tenhou")
+        self.assertTrue(server._import_local_replay(raw)["cached"])
+        with self.assertRaises(ValueError):
+            server._import_local_replay(gzip.compress(gzip.compress(raw)))
 
     def test_concurrent_fetch_rejected(self):
         with server._remote_import_lock, self.assertRaises(server.HTTPException) as err:

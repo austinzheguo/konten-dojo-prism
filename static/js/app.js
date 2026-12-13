@@ -56,6 +56,7 @@ function _applyDockModeUi(dockMode) {
 }
 
 function onMainModeChange(val) {
+  invalidateSavedPuzzleOpen();
   if (val === "paipu") {
     _applyDockModeUi("paipu");
     if (typeof refreshPaipuLibrary === "function") refreshPaipuLibrary();
@@ -100,7 +101,7 @@ function switchTab(tab, generatePuzzle = true) {
   _applyDockModeUi(tab);
   if (tab === "puzzle") {
     renderPuzzleStats();
-    if (generatePuzzle && !pzData && !pzLoading) loadPuzzle();
+    if (generatePuzzle && !pzData && !pzLoading && !msJob?.study) loadPuzzle();
     else if (pzData && !pzLoading) renderPuzzle();
   } else if (tab === "play") {
     updatePlayCfgSummary();
@@ -163,6 +164,7 @@ function _buildUnifiedBaseSnapshot(board, meta) {
       seat_ranks: board.seat_ranks,
       honba: board.honba,
       kyotaku: board.kyotaku,
+      pending_riichi: board.pending_riichi ?? null,
       turn: meta.turn,
       live_left: board.live_left,
       dora_markers: board.dora_markers,
@@ -237,6 +239,7 @@ function buildCurrentExportPayload() {
     payload.stage = pzData.stage_cn;
     payload.stage_key = pzData.stage;
     payload.majsoul_meta = puzzleOrigin(pzData.majsoul_meta);
+    if (pzData.match_results) payload.match_results = pzData.match_results;
     const ranked = pzData.ranked || [];
     const legal = pzData.all_legal?.length ? pzData.all_legal : ranked;
     const legalById = new Map(legal.map(o => [o.action_idx, o]));
@@ -273,6 +276,7 @@ function buildCurrentExportPayload() {
           n_attempted: an.n_attempted,
           placement: an.placement,
           perspective: an.perspective,
+          ruleset: an.ruleset,
           mean_delta_se: an.mean_delta_se,
           wins: an.wins,
           deal_ins: an.deal_ins,
@@ -400,6 +404,7 @@ function _boardFromImportedJson(data) {
     seat_ranks: r.seat_ranks,
     honba: r.honba || 0,
     kyotaku: r.kyotaku || 0,
+    pending_riichi: r.pending_riichi ?? null,
     live_left: r.live_left !== undefined ? r.live_left : 0,
     dora_markers: r.dora_markers || [],
     dora_tiles: r.dora_tiles || [],
@@ -424,7 +429,7 @@ function _boardFromImportedJson(data) {
   };
 }
 
-async function loadReplayIntoPlay(replayObj, toastMsg) {
+async function loadReplayIntoPlay(replayObj, toastMsg, question = null) {
   if (!replayObj || replayObj.seed === undefined) {
     alert("该牌局文件缺少读档种子，无法切入实战。");
     return;
@@ -437,18 +442,46 @@ async function loadReplayIntoPlay(replayObj, toastMsg) {
   });
   if (!res.ok) throw new Error(await res.text());
   gState = await res.json();
+  // An imported save can expose the same hand as the direct takeover button.
+  // Mark matching unanswered originals, including those in history. Only a
+  // successful import can expose a hand, so leave failed requests alone.
+  const originals = new Set(pzHistory.filter(e => !e.revealed).map(e => e.data));
+  if (!pzRevealed) originals.add(pzData);
+  if (question) originals.add(question);
+  let assisted = false;
+  for (const q of originals) {
+    if (q?._study && !q._study.payload && !(q===pzData && pzRevealed) && (q === question ||
+        (replayObj.seed===q.replay?.seed && replayObj.pov_seat===q.replay?.pov_seat &&
+         JSON.stringify(replayObj.init_state)===JSON.stringify(q.replay.init_state) &&
+         JSON.stringify(replayObj.steps)===JSON.stringify(q.replay.steps)))) {
+      q.assisted=true;
+      q._assistedByTakeover=true;
+      ReviewDesk.answer(q);
+      assisted=true;
+    }
+    if (!q || q._imported || q.majsoul_meta || q._practiceResult || q.replay?.seed !== replayObj.seed ||
+        (q === pzData && pzRevealed)) continue;
+    q.assisted = true;
+    q._assistedByTakeover = true;
+    assisted = true;
+  }
+  if (assisted) {
+    toastMsg = (toastMsg || "已接管该局实战") + " · 答前接管，对应题目不计练习分";
+  }
   switchTab("play");
   await afterStateUpdate();
   showToast(toastMsg || `已进入实战：${gState.round_label}（可亲手继续打完）`);
 }
 
 async function takeOverPuzzleInPlay() {
+  if (pzLoading) return;
   if (!pzData || !pzData.replay) {
     alert("当前题目缺少回放种子，无法接管实战。");
     return;
   }
   try {
-    await loadReplayIntoPlay(pzData.replay, `已接管本局实战：${pzData.board.round_label} 第 ${pzData.turn} 巡`);
+    await loadReplayIntoPlay(pzData.replay, `已接管本局实战：${pzData.board.round_label} 第 ${pzData.turn} 巡`,
+      pzRevealed ? null : pzData);
   } catch (e) {
     console.error(e);
     alert("切入实战失败：" + (e.message || e));
@@ -540,11 +573,11 @@ function orderedPuzzleOptions(list, keys) {
 }
 
 function beginPuzzleImport() {
-  if (activeTab !== "puzzle") switchTab("puzzle", false);
+  if (activeTab !== "puzzle" || !puzzleBoardActive()) switchTab("puzzle", false);
   syncCurrentPuzzleHistory();
+  if(exitMajsoulQueue(true)===false)return false;
   stopPuzzlePoll();
   if (typeof stopDeepRolloutPoll === "function") stopDeepRolloutPoll(true);
-  exitMajsoulQueue(true);
 }
 
 async function applyImportedJson(data, targetTab = null) {
@@ -637,7 +670,8 @@ async function applyImportedJson(data, targetTab = null) {
     const stageKey = data.stage_key || (String(data.stage || "").includes("序") || String(data.stage || "").includes("前") ? "early" : (String(data.stage || "").includes("终") || String(data.stage || "").includes("后") ? "late" : "mid"));
 
     if (typeof Placement !== "undefined") Placement.validateArchive(restoredAnalysis);
-    beginPuzzleImport();
+    if (data.match_results && typeof MatchStudy !== "undefined") MatchStudy.validate(data.match_results, candidates);
+    if(beginPuzzleImport()===false)return;
     pzNumChoices = free ? 0 : [2, 4].includes(data.requested_num_choices)
       ? data.requested_num_choices : (options.length === 2 ? 2 : 4);
     document.getElementById("pzChoiceSel").value = String(pzNumChoices);
@@ -666,6 +700,8 @@ async function applyImportedJson(data, targetTab = null) {
       ranked,
       all_legal: candidates,
       comparison_partial: comparison?.partial !== false,
+      match_results: data.match_results || null,
+      _terminalMode: Object.values(data.match_results || {}).at(-1)?.first?.perspective,
       model_tag: data.model || "unknown",
       analysis_status: hasRestoredAnalysis ? "ready" : "none",
       analysis: hasRestoredAnalysis ? restoredAnalysis : null,
@@ -679,26 +715,54 @@ async function applyImportedJson(data, targetTab = null) {
 
   // No mortal_options yet (e.g. exported from 全局) -> convert via /api/import_as_puzzle + rollout!
   if (data.replay && data.replay.seed !== undefined) {
-    beginPuzzleImport();
+    if(beginPuzzleImport()===false)return;
     const generation = ++pzLoadGeneration;
-    showToast("正在转为当前局面何切并启动推演…");
-    const res = await fetch("/api/import_as_puzzle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...data.replay, max_choices: pzNumChoices }),
-    });
-    if (generation !== pzLoadGeneration) return;
-    if (!res.ok) throw new Error(await res.text());
-    const puzzle = await res.json();
-    if (generation !== pzLoadGeneration) return;
-    pzData = puzzle;
-    resetPuzzlePicks();
-    pushPuzzleToHistory();
-    renderPuzzle();
-    if (pzData.puzzle_id && pzData.analysis_status === "computing") {
-      pollPuzzleAnalysis(pzData.puzzle_id);
+    pzLoading = true;
+    clearPuzzleAnswers();
+    const opts = document.getElementById("pzOptions");
+    opts.className = "pz-options";
+    opts.textContent = "正在将当前局面转为何切并启动推演…";
+    for (const id of ["genPuzzleBtn", "prevPzBtn", "takeOverPzBtn"]) {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = true;
     }
-    showToast(`已转何切：${pzData.board.round_label} 第 ${pzData.turn} 巡`);
+    try {
+      const res = await fetch("/api/import_as_puzzle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...data.replay, max_choices: pzNumChoices }),
+      });
+      if (generation !== pzLoadGeneration) return;
+      if (!res.ok) throw new Error(await res.text());
+      const puzzle = await res.json();
+      if (generation !== pzLoadGeneration) return;
+      pzData = { ...puzzle, _imported:true };
+      resetPuzzlePicks();
+      pushPuzzleToHistory();
+      renderPuzzle();
+      if (pzData.puzzle_id && ["computing","partial"].includes(pzData.analysis_status)) {
+        pollPuzzleAnalysis(pzData.puzzle_id);
+      }
+      showToast(`已转何切：${pzData.board.round_label} 第${pzData.turn}巡`);
+    } catch (e) {
+      if (generation !== pzLoadGeneration) return;
+      if (pzData) {
+        restorePuzzleContext(pzHistory[pzHistIdx]);
+        renderPuzzle();
+        if (pzData.puzzle_id && ["computing","partial"].includes(pzData.analysis_status)) {
+          pollPuzzleAnalysis(pzData.puzzle_id);
+        }
+      } else {
+        opts.textContent = "局面还原失败，请重试或点击下一题。";
+      }
+      throw e;
+    } finally {
+      if (generation === pzLoadGeneration) {
+        pzLoading = false;
+        syncPuzzleNavigation();
+        renderMajsoulQueueBar();
+      }
+    }
     return;
   }
 
@@ -709,12 +773,14 @@ async function importJsonFile(file) {
   if (!file) return;
   try {
     if (file.size > 24 * 1024 * 1024) throw new Error("文件超过 24 MiB");
+    if (/\.(?:mjlog|xml|gz)$/i.test(file.name)) return await importReportFile(file);
     const text = await file.text();
     if (/^\s*</.test(text)) return await importReportFile(file);
     let data = null;
     try { data = JSON.parse(text); } catch (_) {}
     if (!data) throw new Error("文件不是有效的 JSON 格式");
-    if (data.split_logs || (Array.isArray(data.log) && Array.isArray(data.name))) {
+    if (data.split_logs || (Array.isArray(data.log) && Array.isArray(data.name)) ||
+        (Array.isArray(data.rounds) && (data.format==="dojo_mjai" || data.head || data.uuid))) {
       return await importReportFile(file);
     }
     await applyImportedJson(data);
@@ -754,6 +820,16 @@ window.addEventListener("drop", async (e) => {
 
 
 document.addEventListener("keydown", (e) => {
+  // The library keeps activeTab for exporting the underlying board. Its
+  // visible dock mode must override all background gameplay shortcuts.
+  const visible = document.getElementById("modeSeg")?.dataset?.idx;
+  if (visible != null && visible !== (activeTab === "puzzle" ? "0" : "1")) return;
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey ||
+      e.target?.closest?.("input, select, textarea, summary, [contenteditable=true], .pz-perspective button, .pz-metric-switch button, .decision-review button, .rk-panel button")) return;
+  if (document.querySelector?.(".play-cfg-pop.show")) {
+    if (e.key === "Escape") closeAllDockPopovers();
+    return;
+  }
   if (activeTab === "play") {
     if (e.key === "Escape" && gState && !busy && !gState.waiting_for_bots && !gState.pending_round_summary && !gState.game_over) {
       const passAct = (gState.legal_actions || []).find(a => a.kind === "pass");
@@ -765,7 +841,6 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (activeTab !== "puzzle" || !pzData) return;
-  if (e.target?.closest?.("input, select, textarea, summary, .pz-perspective button, .pz-metric-switch button, .decision-review button, .rk-panel button")) return;
   const k = e.key.toUpperCase();
   if (!pzRevealed) {
     if (isFreePuzzle()) return;
@@ -775,6 +850,7 @@ document.addEventListener("keydown", (e) => {
       answerPuzzle(opt.letter);
     }
   } else if (e.key === " " || e.key === "Enter") {
+    if (e.target?.closest?.("button, a")) return;
     e.preventDefault();
     loadPuzzle();
   }
@@ -818,6 +894,8 @@ function prewarmNextMajsoulMistake(jobId, nextIdx, numChoices) {
 }
 
 function renderMajsoulQueueBar() {
+  const choices=document.getElementById("pzChoiceSel");
+  if(choices) choices.disabled=!!msJob?.study;
   const bar = document.getElementById("msQueueBar");
   if (!bar) return;
   if (!msJob || !msJob.items || !msJob.items.length) {
@@ -827,7 +905,7 @@ function renderMajsoulQueueBar() {
   }
   const it = msJob.items[msJobIdx] || {};
   const total = msJob.items.length;
-  const tag = total > 1
+  const tag = msJob.study ? `个人复习 ${msJobIdx+1}/${total} · ${it.label||""} 第${it.turn||"?"}巡` : total > 1
     ? `雀魂错题 ${msJobIdx + 1}/${total} · ${it.label || ""} 第${it.turn || "?"}巡`
     : `雀魂复刻 · ${it.label || ""} 第${it.turn || "?"}巡`;
   bar.style.display = "flex";
@@ -836,11 +914,19 @@ function renderMajsoulQueueBar() {
     <span class="ms-queue-btns">
       ${total > 1 ? `<button class="ms-q-btn" onclick="loadMajsoulMistakeItem(${msJobIdx - 1})" ${msJobIdx <= 0 || pzLoading ? "disabled" : ""}>◀</button>` : ""}
       ${total > 1 ? `<button class="ms-q-btn" onclick="loadMajsoulMistakeItem(${msJobIdx + 1})" ${msJobIdx >= total - 1 || pzLoading ? "disabled" : ""}>▶</button>` : ""}
-      <button class="ms-q-btn" onclick="exitMajsoulQueue()">退出</button>
+      <button class="ms-q-btn" onclick="exitMajsoulQueue()">${msJob.study?"返回":"退出"}</button>
     </span>`;
+  if(msJob.study && !pzLoading) ReviewDesk.showStatus(bar,pzData);
 }
 
-function exitMajsoulQueue(silent = false) {
+function exitMajsoulQueue(silent = false, finishedJob = null) {
+  if(msJob?.study){
+    if(!silent) return ReviewDesk.finish(msJob);
+    if(finishedJob!==msJob && !ReviewDesk.canLeave(msJob))return false;
+    ReviewDesk.leave(msJob);
+    pzNumChoices=msJob.originalChoices;
+    document.getElementById("pzChoiceSel").value=String(pzNumChoices);
+  }
   // An earlier restore or generation may still be waiting on the network.
   pzLoadGeneration++;
   pzLoading = false;
@@ -880,6 +966,19 @@ function clearMajsoulPlayBar() {
 
 async function loadMajsoulMistakeItem(idx) {
   if (!msJob || !msJob.items || idx < 0 || idx >= msJob.items.length || pzLoading) return;
+  if(msJob.study){
+    msJob.loadError=null;
+    syncCurrentPuzzleHistory();
+    if(pzData && pzData===msJob.items[idx].saved)return;
+  }
+  if(msJob.study && idx!==msJobIdx){
+    const known=pzHistory.findLastIndex(e=>e.job===msJob && e.itemIndex===idx);
+    if(known>=0){
+      syncCurrentPuzzleHistory();
+      restorePuzzleFromHistory(known);
+      return;
+    }
+  }
   const adjacent = pzHistIdx + Math.sign(idx - msJobIdx);
   const entry = pzHistory[adjacent];
   if (idx !== msJobIdx && entry?.job === msJob && entry.itemIndex === idx && entry.choices === pzNumChoices) {
@@ -903,7 +1002,12 @@ async function loadMajsoulMistakeItem(idx) {
     optsEl.innerHTML = `<span style="grid-column:1/-1;color:#fde68a;font-size:12.5px;">正在还原牌谱并启动 Prism 推演…</span>`;
   }
   try {
-    if (
+    if(msJob.study){
+      const item=msJob.items[idx];
+      const data=await ReviewDesk.load(item);
+      if(generation!==pzLoadGeneration)return;
+      item.saved=pzData=data;
+    } else if (
       msPrewarmed &&
       msPrewarmed.jobId === msJob.job_id &&
       msPrewarmed.idx === idx &&
@@ -930,11 +1034,12 @@ async function loadMajsoulMistakeItem(idx) {
     }
     resetPuzzlePicks();
     pushPuzzleToHistory(msJob, idx);
+    if(msJob.study && msJob.items[idx].assisted)ReviewDesk.takeover(msJob.items[idx].key);
     renderPuzzle();
     if (pzData.puzzle_id && (pzData.analysis_status === "computing" || pzData.analysis_status === "partial")) {
       pollPuzzleAnalysis(pzData.puzzle_id);
     }
-    prewarmNextMajsoulMistake(msJob.job_id, idx + 1, pzNumChoices);
+    if(!msJob.study)prewarmNextMajsoulMistake(msJob.job_id, idx + 1, pzNumChoices);
   } catch (e) {
     if (generation !== pzLoadGeneration) return;
     console.error(e);
@@ -943,6 +1048,14 @@ async function loadMajsoulMistakeItem(idx) {
       restorePuzzleContext(pzHistory[pzHistIdx]);
       renderPuzzle();
       if (["computing", "partial"].includes(pzData.analysis_status)) pollPuzzleAnalysis(pzData.puzzle_id);
+    }
+    if(msJob?.study){
+      msJob.loadError={idx,message:e.message || String(e)};
+      if(!pzData){
+        msJobIdx=idx;
+        if(optsEl)optsEl.textContent="可重新加载本题或跳过，跳过不计成绩。";
+        for(const id of ["pzHumanHand","pzActionBar"])document.getElementById(id).textContent="";
+      }
     }
     showToast("局面还原失败：" + (e.message || e));
   } finally {
@@ -954,7 +1067,7 @@ async function loadMajsoulMistakeItem(idx) {
   }
 }
 
-async function loadMajsoulPlayTurn(jobId, itemIndex, wallMode = "original") {
+async function loadMajsoulPlayTurn(jobId, itemIndex, wallMode = "original", studyKey=null) {
   clearBotTimer();
   const diffs = [
     document.getElementById("diff1").value || "konten",
@@ -977,6 +1090,7 @@ async function loadMajsoulPlayTurn(jobId, itemIndex, wallMode = "original") {
     if (!res.ok) throw new Error(await res.text());
     gState = await res.json();
     msPlayContext = gState.majsoul_meta || { job_id: jobId, item_index: itemIndex, wall_mode: wallMode };
+    if(typeof ReviewDesk!=="undefined") ReviewDesk.takeover(studyKey);
     switchTab("play");
     renderMajsoulPlayBar();
     await afterStateUpdate();
@@ -993,8 +1107,13 @@ function reloadMajsoulPlayTurn(wallMode) {
 }
 
 async function startMajsoulMistakeJob(job) {
-  exitMajsoulQueue(true);
+  if(exitMajsoulQueue(true)===false)return;
   msJob = job;
+  if(job.study){
+    ReviewDesk.enter(job);
+    pzNumChoices=0;
+    document.getElementById("pzChoiceSel").value="0";
+  }
   msJobIdx = 0;
   activeTab = "puzzle";
   _applyDockModeUi("puzzle");

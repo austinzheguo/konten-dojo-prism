@@ -2,6 +2,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 import riichienv
+from dojo_rules import make_env
 
 from prism_engine import TILE_NAMES_37, PlayerView, mjai_to_deaka, tile136_to_mjai
 
@@ -90,10 +91,11 @@ def replay_env_to_steps(
     steps: List[Dict[str, int]],
     encode_seat: Optional[int] = None,
     init_state: Optional[dict] = None,
+    ruleset: str = "tenhou",
 ) -> Tuple[riichienv.RiichiEnv, dict, List[Any], int]:
     """Deterministically recreate a RiichiEnv + 4 synced PlayerViews at the exact step."""
     mode = game_mode if game_mode in ("4p-red-half", "4p-red-east") else "4p-red-half"
-    env = riichienv.RiichiEnv(game_mode=mode, seed=int(seed))
+    env = make_env(mode, seed, ruleset)
     obs_map = env.reset(**init_state) if init_state else env.reset()
     states = [PlayerView(i, quick_eval=False) for i in range(4)]
     step_id = 0
@@ -167,6 +169,7 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
     last_tile = None
     last_drawn: List[Any] = [None, None, None, None]
     reach_pending = [False, False, False, False]
+    unpaid_riichi = None
 
     def remove_tile(seat: int, pai: str):
         if pai in hands[seat]:
@@ -193,6 +196,7 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
             discards = [[], [], [], []]
             riichi_declared = [False, False, False, False]
             reach_pending = [False, False, False, False]
+            unpaid_riichi = None
             last_drawn = [None, None, None, None]
             live_left = 70
         elif t == "tsumo":
@@ -219,7 +223,9 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
             a = ev["actor"]
             reach_pending[a] = True
             riichi_declared[a] = True
+            unpaid_riichi = a
         elif t == "reach_accepted":
+            unpaid_riichi = None
             a = ev["actor"]
             scores[a] -= 1000
             kyotaku += 1
@@ -260,9 +266,14 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
             for c in consumed:
                 remove_tile(a, c)
             melds[a].append({"type": "ankan", "tiles": sorted(list(consumed), key=sort_tile_key)})
+            if consumed:
+                last_actor, last_tile = a, consumed[0]
+                last_drawn[a] = None
         elif t == "kakan":
             a = ev["actor"]
             pai = ev["pai"]
+            last_actor, last_tile = a, pai
+            last_drawn[a] = None
             remove_tile(a, pai)
             d = mjai_to_deaka(pai)
             updated = False
@@ -297,6 +308,7 @@ def reconstruct_kyoku_state(kyoku_events: List[dict]) -> Dict[str, Any]:
         "melds": melds,
         "discards": discards,
         "riichi_declared": riichi_declared,
+        "pending_riichi": unpaid_riichi,
         "last_actor": last_actor,
         "last_tile": last_tile,
         "last_drawn": last_drawn,
@@ -343,6 +355,8 @@ def rotate_kyoku_state(snap: Dict[str, Any], pov_seat: int) -> Dict[str, Any]:
         "melds": [snap["melds"][s] for s in order],
         "discards": [snap["discards"][s] for s in order],
         "riichi_declared": [snap["riichi_declared"][s] for s in order],
+        "pending_riichi": ((snap["pending_riichi"] - pov_seat) % 4
+                           if snap.get("pending_riichi") is not None else None),
         "last_actor": rot_last_actor,
         "last_tile": snap["last_tile"],
         "names": ["你 (视角)", "下家", "对家", "上家"],
@@ -438,7 +452,7 @@ def compute_kyoku_luck(
     deltas: List[int],
     ura_markers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """2-component universal process-based Luck Score (5..99, aligned mean ~66 平常):
+    """Heuristic process luck. Deltas are transfers after paying riichi deposits.
       1) Resource Luck (~35%): opening shanten, dora count, excess effective draws
       2) Realized-vs-Expected Surprise (~65%): tenpai win vs dry vs expected prob,
          dead-wall wait surprise, opponent win scarcity surprise (deal-in/tsumo AOE),
@@ -463,6 +477,9 @@ def compute_kyoku_luck(
     tenpai_live_left = 70
     push_events: List[Tuple[float, str]] = []  # (p_tot, pai)
     win_wait_real: Dict[int, int] = {}
+    last_offered = None
+    winning_tile = None
+    winning_ura = None
 
     def _consume_wall(pai: str):
         if not pai or pai == "?":
@@ -490,14 +507,14 @@ def compute_kyoku_luck(
             if hands[s]:
                 hands[s].pop()
 
-    def _true_waits_for_hand(h_list: List[str]) -> Tuple[set, int, int]:
+    def _true_waits_for_hand(h_list: List[str]) -> Tuple[bool, int, int]:
         if len(h_list) % 3 != 1:
-            return set(), 0, 0
+            return False, 0, 0
         sh, eff_set, w_vis = _ukeire_for_hand(h_list, visible_cnt)
-        if sh != 0 or not eff_set:
-            return set(), 0, 0
+        if sh != 0:
+            return False, 0, 0
         w_real = sum(max(0, unseen_wall[idx]) for idx in eff_set if 0 <= idx < 34)
-        return eff_set, w_vis, w_real
+        return True, w_vis, w_real
 
     for ev in kyoku_events:
         et = ev.get("type")
@@ -545,7 +562,7 @@ def compute_kyoku_luck(
             hands[a].append(p)
             if a == seat:
                 _add_vis(p)
-        elif et == "reach":
+        elif et == "reach_accepted":
             a = ev["actor"]
             riichi_declared[a] = True
             if a == seat:
@@ -553,6 +570,7 @@ def compute_kyoku_luck(
         elif et == "dahai":
             a = ev["actor"]
             p = ev["pai"]
+            last_offered = (a, p)
             dp = mjai_to_deaka(p)
             _rm_hand(a, p)
             if a != seat:
@@ -567,13 +585,17 @@ def compute_kyoku_luck(
                 if pushed:
                     push_events.append((1.0 - surv_prob, p))
                 if len(hands[seat]) % 3 == 1:
-                    _, w_vis, w_real = _true_waits_for_hand(hands[seat])
-                    if w_vis > 0 or w_real > 0:
+                    ready, w_vis, w_real = _true_waits_for_hand(hands[seat])
+                    if ready:
                         if tenpai_turn is None:
                             tenpai_turn = opp_turns[seat]
                             tenpai_live_left = max(1, live_left)
-                        tenpai_vis_waits = max(1, w_vis)
+                        tenpai_vis_waits = w_vis
                         tenpai_live_waits = w_real
+                    else:
+                        # Folding out of tenpai ends the previous opportunity.
+                        # A future return to tenpai starts a new clock.
+                        tenpai_turn = None
             genbutsu[a].add(dp)
             for o in range(4):
                 if riichi_declared[o]:
@@ -589,6 +611,7 @@ def compute_kyoku_luck(
         elif et == "ankan":
             a = ev["actor"]
             consumed = ev.get("consumed", [])
+            last_offered = (a, consumed[0]) if consumed else None
             for c in consumed:
                 _rm_hand(a, c)
                 if a != seat:
@@ -597,12 +620,20 @@ def compute_kyoku_luck(
         elif et == "kakan":
             a = ev["actor"]
             p = ev["pai"]
+            last_offered = (a, p)
             _rm_hand(a, p)
             if a != seat:
                 _add_vis(p)
             melds_tiles[a].append(p)
         elif et == "hora":
             w_act = ev.get("actor", -1)
+            if w_act == seat:
+                if ev.get("target") != seat and last_offered and ev.get("target") == last_offered[0]:
+                    # Tsumo is already in hand. Ron is the discarded/robbed tile,
+                    # also when another winner took the very same tile.
+                    winning_tile = last_offered[1]
+                if tenpai_is_riichi:
+                    winning_ura = ev.get("ura_markers") or ura_markers
             if 0 <= w_act < 4 and w_act not in win_wait_real:
                 h_w = list(hands[w_act])
                 if len(h_w) % 3 == 2:
@@ -614,6 +645,8 @@ def compute_kyoku_luck(
     res_luck = (3.0 - init_shanten) * 2.4
     dora_tiles = [dora_from_marker(m) for m in dora_markers]
     all_t = hands[seat] + melds_tiles[seat]
+    if winning_tile:
+        all_t.append(winning_tile)
     dora_cnt = sum(1 for t in all_t if t.endswith("r"))
     for dt in dora_tiles:
         dora_cnt += sum(1 for t in all_t if mjai_to_deaka(t) == dt)
@@ -626,6 +659,11 @@ def compute_kyoku_luck(
     tsumo_winners = {h["actor"] for h in hora_evs if h["actor"] == h["target"]}
     ron_losers = {h["target"] for h in hora_evs if h["actor"] != h["target"]}
     winners_set = {h["actor"] for h in hora_evs}
+    ura_hits = 0
+    if seat in winners_set and winning_ura:
+        ura_tiles = [dora_from_marker(m) for m in winning_ura]
+        ura_hits = sum(sum(1 for t in all_t if mjai_to_deaka(t) == ut) for ut in ura_tiles)
+        conv_luck += min(16.0, max(0.0, ura_hits - 0.25) * 6.5)
 
     if tenpai_turn is not None:
         exp_live = tenpai_vis_waits * (tenpai_live_left / float(tenpai_live_left + 39))
@@ -638,10 +676,6 @@ def compute_kyoku_luck(
 
         if seat in winners_set:
             conv_luck += 24.0 * (1.0 - p_win_exp) + (4.0 if seat in tsumo_winners else 0.0)
-            if ura_markers:
-                ura_tiles = [dora_from_marker(m) for m in ura_markers]
-                ura_hits = sum(sum(1 for t in all_t if mjai_to_deaka(t) == ut) for ut in ura_tiles)
-                conv_luck += min(16.0, max(0.0, ura_hits - 0.25) * 6.5)
         else:
             conv_luck -= (26.0 if tenpai_is_riichi else 18.0) * p_win_exp
     elif seat in winners_set:
@@ -680,6 +714,9 @@ def compute_kyoku_luck(
         "score": sc,
         "tag": luck_tag_for(sc),
         "init_shanten": init_shanten,
+        "dora_count": dora_cnt,
+        "ura_hits": ura_hits,
+        "tenpai_turn": tenpai_turn,
         "draw_excess": round(draw_excess, 2),
         "pushes": len(push_events),
     }

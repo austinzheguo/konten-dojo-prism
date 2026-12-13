@@ -120,3 +120,17 @@
 .rk-history :is(td,th) { padding:4px 1px; }
 .rk-history tr th:first-child { max-width:6.2em; }
 .rk-retry { color:var(--gold); border-color:#786040; padding:2px 3px; }
+
+/* Keep the terminal comparison and score breakdown inside a narrow dock. */
+.rk-tabs button { padding-inline: 1px; white-space: nowrap; min-width: 0; }
+.rk-panel .ms-start, .rk-panel .ms-stop {
+  background:#22584e; border:1px solid #4d9480; color:#e6fff4; font-weight:600;
+}
+.rk-panel .ms-stop { background:#493934; border-color:#886255; color:#ffe4bc; }
+.ms-settings button:disabled { opacity:.58; cursor:wait; }
+.rk-panel progress { width:100%; height:6px; accent-color:#82dcb4; }
+.ms-select select { max-width:55%; min-width:4em; }
+.ms-settings select { max-width:38%; }
+.pl-categories { padding:6px 9px; margin:7px 0; }
+.pl-categories summary { color:var(--gold); }
+.pl-categories table { margin:7px 0; }

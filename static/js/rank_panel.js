@@ -93,8 +93,16 @@ const RankPanel = (() => {
     return `<div class="rk-context">${note} · ${tie}</div>`+
       (caution.length?`<p class="rk-warn">${caution.join("")}</p>`:"");
   }
-  function exercise(ctx,state) {
+  function exercise(board,state) {
+    const ctx=Placement.afterDeclaration(board);
     const {target,deposit}=state;
+    let pending="";
+    if(ctx!==board) {
+      const now=Placement.minimum(board,0,board.pending,target);
+      const immediate=state.canRon?"现在荣和宣言牌不收新棒，目标最低 "+(now?.label??"—")+" 点。":"当前不能荣和宣言牌。";
+      pending='<p class="rk-warn">'+pos[board.pending]+'立直尚未成立。'+immediate+
+        '下表按无人荣和、立直成立后计算。'+pos[board.pending]+'余 '+fmt(ctx.scores[board.pending])+' 点，你暂列第'+places[ctx.rank]+'位。</p>';
+    }
     const {opponents,tsumo}=Placement.thresholds(ctx,target,deposit);
     const hint=ctx.rank===1?"保一":ctx.rank===4 && target===3?"脱四":"升"+places[target];
     const targetSel=ctx.rank>2 ? `<select aria-label="目标顺位" data-rk="target">${options(
@@ -103,7 +111,7 @@ const RankPanel = (() => {
     const cell=o=>o?.label??"—";
     const ready=Placement.drawRanks(ctx,true,deposit);
     const noten=Placement.drawRanks(ctx,false,deposit);
-    return `<div class="rk-line">${targetSel}<span>自摸最低 <strong>${cell(tsumo)}</strong></span></div>
+    return pending+`<div class="rk-line">${targetSel}<span>自摸最低 <strong>${cell(tsumo)}</strong></span></div>
       <table><thead><tr><th>对手</th><th>点差¹</th><th>荣和${hint}</th><th>${ctx.rank===4?"同分优先":"放铳落四"}</th></tr></thead>
       <tbody>${opponents.map(({seat,rank,ron,danger})=>{
         const early=ctx.pov<(ctx.pov+seat)%4;
@@ -153,7 +161,8 @@ const RankPanel = (() => {
     const n=first?.n_rollouts;
     const working=["partial","computing"].includes(pz.deep_status)||["computing","partial"].includes(pz.analysis_status);
     const heading=mode==="original"?"原局手牌":mode==="public"?"实战视角":"旧存档";
-    const note="统计本小局结算后暂列的名次。连庄或延长后，最终顺位仍会变化。";
+    const note="统计本小局结算后暂列的名次。连庄或延长后，最终顺位仍会变化。"+
+      (typeof MatchStudy==="undefined"?"":MatchStudy.samplingNote(pz.board,mode));
     if (!Placement.counts(first) || !n) {
       const status=working?"等待同一批局面结算…":n===0?"没有完成结算的样本。":"存档缺少顺位统计。";
       return `<p>${status}${!working && (pz.puzzle_id || pz.replay?.seed!=null)?"点精算重新推演。":""}</p><small>${note}</small>`;
@@ -178,7 +187,7 @@ const RankPanel = (() => {
       const {x,y}=pair;
       const diff=100*(x-y)/pair.n;
       const verdict=x===y ? "次数相同" : "首选"+labels[0]+"比例"+((chasing?-diff:diff)<0?"低":"高")+" "+Math.abs(diff).toFixed(1)+" 个百分点";
-      pairedText=`<p class="rk-tip">${name(v.best)} 与 ${name(v.other)} 同局面对比<br>仅前者${labels[0]} ${chasing?y:x} 次，仅后者${labels[0]} ${chasing?x:y} 次。${verdict}。</p>`;
+      pairedText=`<p class="rk-tip">${name(v.best)} 与 ${name(v.other)} 同局面对比<br>仅前者${labels[0]} ${chasing?y:x} 次，仅后者${labels[0]} ${chasing?x:y} 次。${verdict}。${x+y<10 || Math.abs(x-y)<2*Math.sqrt(x+y)?"差异尚不稳定。":""}</p>`;
     } else if (!second) {
       const canRun=(pz.puzzle_id || pz.replay?.seed!=null) && !["computing","partial"].includes(pz.deep_status);
       pairedText=`<p>对照项 ${name(v.other)} 尚未推演。${canRun?'<button type="button" class="rk-retry" onclick="triggerDeepRollout()">加入对照项精算</button>':"下方「决策对比」可换另一项。"}</p>`;
@@ -188,7 +197,7 @@ const RankPanel = (() => {
       return `<tr><th scope="row">${name(o)}</th>${a.placement.counts.map(t=>"<td>"+t+"</td>").join("")}
         <td>${rateInterval95(count(a),a.n_rollouts)}</td></tr>`;
     }).join("");
-    return `<div class="rk-line"><b>${heading}</b><span>${working?"推演中 · ":""}已结算 ${n} 盘/项</span></div>
+    return `<div class="rk-line"><b>${heading}${first.ruleset==="mjsoul"?" · 雀魂":first.ruleset==="tenhou"?" · 天凤":""}</b><span>${working?"推演中 · ":""}已结算 ${n} 盘/项</span></div>
       <table class="rk-samples"><thead><tr><th>打法</th><th>局收支</th><th>前二</th><th>${labels[0]}</th></tr></thead><tbody>${rows}</tbody></table>
       ${pairedText}<small>${note}同一批样本中的差异会波动，不能据此改判妙手。</small>
       <details class="rk-try"${pz._rankIntervals?" open":""}><summary>名次计数与 95% 抽样区间</summary>
@@ -200,7 +209,7 @@ const RankPanel = (() => {
   function render(host,ctx,state,pz,pick) {
     const same=host._rkState===state;
     const active=state.tab;
-    if (same && active!=="samples" && host._rkProfile===profileName(ctx) && !state.dirty) return;
+    if (same && active!=="samples" && active!=="match" && host._rkProfile===profileName(ctx) && !state.dirty) return;
     state.dirty=false;
     if (!same) {
       host._rkState=state;
@@ -215,7 +224,7 @@ const RankPanel = (() => {
     const tabs=host.querySelector(".rk-tabs"), body=host.querySelector(".rk-content");
     if (tabs.dataset.active!==active) {
       tabs.dataset.active=active;
-      tabs.innerHTML=[["points","点差条件"],...(pz?[["samples","本局推演"]]:[]),["stakes","段位点"]]
+      tabs.innerHTML=[["points","点差条件"],...(pz?[["samples","本局推演"],["match","终局推演"]]:[]),["stakes","段位点"]]
         .map(([id,label])=>`<button type="button" data-tab="${id}" aria-pressed="${id===active}">${label}</button>`).join("");
     }
     if (same && body.querySelector(".rk-try")) {
@@ -223,7 +232,8 @@ const RankPanel = (() => {
       if (body.dataset.tab==="samples") pz._rankIntervals=body.querySelector(".rk-try").open;
     }
     body.dataset.tab=active;
-    const html=active==="stakes"?stakes(ctx):active==="points"?exercise(ctx,state):samples(pz,pick,ctx);
+    const html=active==="stakes"?stakes(ctx):active==="points"?exercise(ctx,state):
+      active==="match"?MatchStudy.view(pz,pick,ctx,profile,profileName(ctx)):samples(pz,pick,ctx);
     if (body._last!==html) {
       body.innerHTML=html;
       body._last=html;
@@ -239,10 +249,24 @@ const RankPanel = (() => {
       state.tab=tab;
       update('button[aria-pressed="true"]');
     };
+    body.onclick=e=>{
+      const action=e.target.closest("button[data-match]")?.dataset.match;
+      if (action==="run") MatchStudy.start(pz,pick);
+      if (action==="stop") { MatchStudy.cancel(); renderPuzzle(); }
+    };
     body.onchange=e=>{
       const el=e.target, key=el.dataset.rk;
       if (!key) return;
-      if (key==="target" || key==="route") {
+      if (key==="compare") {
+        const select=document.querySelector("#pzDecisionReview select");
+        select.value=el.value;
+        select.dispatchEvent(new Event("change",{bubbles:true}));
+        body.querySelector('[data-rk="compare"]')?.focus({preventScroll:true});
+        return;
+      }
+      if (key==="count") pz._terminalN=Number(el.value);
+      else if (key==="scope") pz._terminalMode=el.value;
+      else if (key==="target" || key==="route") {
         state[key]=Number(el.value);
         if (key==="route") {
           // Keep the same hand value when switching ron targets.
@@ -255,7 +279,7 @@ const RankPanel = (() => {
     };
   }
   function init(ctx,canReach) {
-    return {open:ctx.round>=ctx.last, tab:"points", target:Math.max(1,ctx.rank-1),canReach,
+    return {open:ctx.round>=ctx.last, tab:"points", target:Math.max(1,Placement.afterDeclaration(ctx).rank-1),canReach,
       route:0, payment:null, trial:false,deposit:false};
   }
   function close(host) {
@@ -270,7 +294,11 @@ const RankPanel = (() => {
     if (!host || !pick || pz._legacyScores) return close(host);
     const ctx=Placement.situation(pz.board,pz.replay);
     if (!ctx) return close(host);
-    if (!states.has(pz)) states.set(pz,init(ctx,(pz.all_legal||pz.ranked).some(o=>o.mjai_type==="reach")));
+    if (!states.has(pz)) {
+      const choices=pz.all_legal||pz.ranked;
+      states.set(pz,{...init(ctx,choices.some(o=>o.mjai_type==="reach")),
+        canRon:choices.some(o=>o.mjai_type==="hora")});
+    }
     render(host,ctx,states.get(pz),pz,pick);
   }
   function play(game) {
@@ -280,17 +308,20 @@ const RankPanel = (() => {
     if (!ctx) return close(host);
     const canReach=game.legal_actions.some(o=>o.kind==="riichi");
     const id=[game.replay?.seed,ctx.pov,ctx.last,ctx.round,ctx.honba].join("-");
-    const signature=[...ctx.scores,ctx.pot,canReach].join("-");
+    const canRon=game.legal_actions.some(o=>o.kind==="ron");
+    const signature=[...ctx.scores,ctx.pot,canReach,canRon,ctx.pending,...ctx.riichi].join("-");
     if (id!==playKey) {
       playKey=id;
       playState=init(ctx,canReach);
     } else if (playState.signature!==signature) {
-      const retain=playState.rank===ctx.rank;
+      const futureRank=Placement.afterDeclaration(ctx).rank;
+      const retain=playState.rank===futureRank;
       playState={...init(ctx,canReach),open:playState.open,tab:playState.tab,trial:playState.trial,
-        route:playState.route,payment:playState.payment,target:retain?playState.target:Math.max(1,ctx.rank-1)};
+        route:playState.route,payment:playState.payment,target:retain?playState.target:Math.max(1,futureRank-1)};
     }
     playState.signature=signature;
-    playState.rank=ctx.rank;
+    playState.canRon=canRon;
+    playState.rank=Placement.afterDeclaration(ctx).rank;
     render(host,ctx,playState,null,null);
   }
   function final(game) {

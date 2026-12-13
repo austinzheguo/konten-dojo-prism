@@ -11,6 +11,7 @@ import random
 from typing import Any, Dict, List, Optional, Tuple
 
 import riichienv
+from dojo_rules import make_env
 from riichienv import ActionType
 
 from review_paipu import load_paipu_bytes
@@ -236,7 +237,7 @@ def build_majsoul_replay_spec(
     ev_idx: int,
     pov_seat: int,
     wall_mode: str = "original",
-    game_mode: str = "4p-red-half",
+    game_mode: Optional[str] = None,
 ) -> dict:
     """Build a unified Dojo replay spec (`seed`, `game_mode`, `pov_seat`, `init_state`, `steps`)
     for a specific Majsoul round and exact MJAI event index `ev_idx`.
@@ -269,8 +270,10 @@ def build_majsoul_replay_spec(
     kyotaku = int(rd.get("kyotaku", rd.get("liqibang", 0)))
     pov = int(pov_seat) % 4
 
+    game_mode = game_mode or game.get("game_mode")
     mode = game_mode if game_mode in ("4p-red-half", "4p-red-east") else "4p-red-half"
-    env = riichienv.RiichiEnv(game_mode=mode, seed=0)
+    ruleset = game.get("ruleset", "mjsoul" if game.get("source") == "雀魂" else "tenhou")
+    env = make_env(mode, 0, ruleset)
     obs_map = env.reset(
         oya=oya,
         wall=wall,
@@ -355,6 +358,13 @@ def build_majsoul_replay_spec(
     if pov not in obs_map:
         raise ValueError("还原到目标巡时，目标视角当前不可操作")
 
+    # A merged model action still has an exact public signal in the recorded game.
+    discard_at = stop_idx + int(stop_idx < len(evs) and evs[stop_idx]["type"] == "reach")
+    discard = evs[discard_at] if discard_at < len(evs) else {}
+    original_cut = ({"pai": discard["pai"], "tsumogiri": discard["tsumogiri"],
+                     "mjai_type": "reach" if discard_at != stop_idx else "dahai"}
+                    if discard.get("type") == "dahai" and discard.get("actor") == pov
+                    and type(discard.get("tsumogiri")) is bool else None)
     final_wall = list(wall)
     if wall_mode == "random":
         # Indices 0..52 + normal_draws have already been dealt/drawn; 122..135 is dead wall.
@@ -376,11 +386,13 @@ def build_majsoul_replay_spec(
     return {
         "seed": 0,
         "game_mode": mode,
+        "ruleset": ruleset,
+        "original_cut": original_cut,
         "pov_seat": pov,
         "init_state": init_state,
         "steps": steps,
         "meta": {
-            "source": "majsoul",
+            "source": "majsoul" if ruleset == "mjsoul" else "tenhou",
             "room": game.get("room") or "雀魂",
             "round_idx": rd.get("idx"),
             "round_label": rd.get("label") or "",

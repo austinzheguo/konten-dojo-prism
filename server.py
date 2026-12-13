@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 import gzip
 import hashlib
+import io
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictInt
 import riichienv
+from dojo_rules import make_env
 
 from board_utils import (
     aggregate_game_luck,
@@ -44,6 +46,7 @@ from prism_scoring import SCORE_VERSION, DecisionStats, grade_decision
 from prism_engine import (
     DIFFICULTY_PRESETS,
     PrismModel,
+    Q_BAD_MIN,
     TILE_NAMES_37,
     PlayerView,
     action_idx_to_label,
@@ -54,14 +57,18 @@ from prism_engine import (
 )
 from majsoul_bridge import build_majsoul_replay_spec
 import paipu_store
+import study_progress
+from datetime import date
+from replay_settlement import LEDGER_VERSION
+from review_topics import TOPICS
 import majsoul_fetch
 import mjai_report
 from puzzle_gen import PuzzleBank, get_puzzle_bank, shutdown_puzzle_bank
-from review_paipu import evaluate_all_seats, load_paipu_bytes, round_label
+from review_paipu import detect_paipu_format, evaluate_all_seats, load_paipu_bytes, round_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
-APP_VERSION = "4.5.0"
+APP_VERSION = "4.7.1"
 
 
 def _normalize_diffs(diffs: List[str]) -> List[str]:
@@ -105,7 +112,9 @@ class GameSession:
         seed: Optional[int] = None,
         human_seat: Optional[int] = None,
         init_state: Optional[dict] = None,
+        ruleset: str = "tenhou",
     ):
+        self.ruleset = ruleset
         self.lock = threading.Lock()
         self.model = PrismModel.get()
         self.game_mode = game_mode if game_mode in ("4p-red-half", "4p-red-east") else "4p-red-half"
@@ -129,7 +138,7 @@ class GameSession:
 
     def _init_env_unlocked(self, fast_only: bool = False):
         self.replay_steps: List[Dict[str, int]] = []
-        self.env = riichienv.RiichiEnv(game_mode=self.game_mode, seed=self.seed)
+        self.env = make_env(self.game_mode, self.seed, self.ruleset)
         self.obs_map = self.env.reset(**self.init_state) if self.init_state else self.env.reset()
         self._step_id = 0
         self._synced_step = [-1, -1, -1, -1]
@@ -370,7 +379,7 @@ class GameSession:
                     self.kyoku_start_idx = abs_idx
                     self._round_flags = {"riichi": False, "call": False}
                     self.human_stats["rounds"] += 1
-            elif t == "reach":
+            elif t == "reach_accepted":
                 if ev["actor"] == self.human_seat:
                     self._round_flags["riichi"] = True
             elif t in ("pon", "chi", "daiminkan", "kakan"):
@@ -435,7 +444,10 @@ class GameSession:
             elif ryu_ev:
                 total_deltas = list(ryu_ev.get("deltas", [0, 0, 0, 0]))
 
-            new_scores = [snap["scores"][i] + total_deltas[i] for i in range(4)]
+            # The engine has already applied deposits, multiple wins and any
+            # match-end award. Keep settlement payments separate for luck.
+            new_scores = list(self.env.scores())
+            net = [end - start for end, start in zip(new_scores, kyoku_slice[0]["scores"], strict=True)]
             ratings = self._compute_round_ratings(kyoku_slice, snap, hora_evs, total_deltas, ura_markers)
             order = self._ui_order()
             self._round_eval = self._make_empty_round_eval()
@@ -443,7 +455,7 @@ class GameSession:
                 "round_label": f"{snap['bakaze_cn']}{snap['kyoku']}局 {snap['honba']}本场",
                 "is_ryukyoku": len(hora_evs) == 0,
                 "winners": winners_info,
-                "deltas": [total_deltas[s] for s in order],
+                "deltas": [net[s] for s in order],
                 "scores": [new_scores[s] for s in order],
                 "dora_markers": snap["dora_markers"],
                 "dora_tiles": snap["dora_tiles"],
@@ -720,6 +732,7 @@ class GameSession:
             "dora_markers": rot["dora_markers"],
             "dora_tiles": rot["dora_tiles"],
             "riichi_declared": rot["riichi_declared"],
+            "pending_riichi": rot["pending_riichi"],
             "human_hand": human_hand,
             "has_drawn_gap": rot["has_drawn_gap"],
             "opp_hand_counts": rot["opp_hand_counts"],
@@ -747,6 +760,7 @@ class GameSession:
             "replay": {
                 "seed": self.seed,
                 "game_mode": self.game_mode,
+                "ruleset": self.ruleset,
                 "difficulties": ui_diffs,
                 "pov_seat": h,
                 "init_state": self.init_state,
@@ -763,6 +777,7 @@ class GameSession:
             human_seat = self.human_seat
             game_mode = self.game_mode
             match_uid = self._match_uid
+            finished = self.env.done()
 
         bakaze_map = {"E": 0, "S": 1, "W": 2, "N": 3}
         raw_rounds: List[List[dict]] = []
@@ -835,8 +850,10 @@ class GameSession:
             })
 
         room = "道场·半庄" if game_mode == "4p-red-half" else "道场·东风"
-        return {
+        payload = {
             "format": "dojo_mjai",
+            "game_mode": game_mode,
+            "ruleset": self.ruleset,
             "source": "dojo",
             "uuid": match_uid,
             "room": room,
@@ -845,6 +862,10 @@ class GameSession:
             "final_scores": final_scores,
             "rounds": rounds_out,
         }
+        if finished:
+            from review_paipu import normalize_scores
+            return normalize_scores(payload)
+        return payload
 
 
 @asynccontextmanager
@@ -888,7 +909,7 @@ _session: Optional[GameSession] = None
 def get_session() -> GameSession:
     global _session
     if _session is None:
-        _session = GameSession("4p-red-half", ["saint", "saint", "saint"])
+        _session = GameSession("4p-red-half", ["saint", "saint", "saint"], ruleset="mjsoul")
     return _session
 
 
@@ -913,6 +934,8 @@ class PuzzleReq(BaseModel):
 
 class ImportGameReq(BaseModel):
     seed: int
+    ruleset: Literal["mjsoul", "tenhou"] = "tenhou"
+    original_cut: Optional[dict] = None
     game_mode: str = "4p-red-half"
     difficulties: List[str] = ["saint", "saint", "saint"]
     auto_riichi_tsumogiri: bool = True
@@ -979,6 +1002,7 @@ class DeepAnalysisReq(BaseModel):
     n_rollouts: Optional[int] = None
     picked_option_key: Optional[StrictInt] = None
     perspective: Literal["public", "original"] = "public"
+    horizon: Literal["hand", "match"] = "hand"
 
 
 _import_lock = threading.Lock()
@@ -1050,7 +1074,7 @@ def api_state():
 @app.post("/api/new_game")
 def api_new_game(req: NewGameReq):
     global _session
-    _session = GameSession(req.game_mode, req.difficulties, req.auto_riichi_tsumogiri)
+    _session = GameSession(req.game_mode, req.difficulties, req.auto_riichi_tsumogiri, ruleset="mjsoul")
     return _session.get_ui_state()
 
 
@@ -1107,6 +1131,7 @@ def api_puzzle_deep_analysis(req: DeepAnalysisReq):
             n_rollouts=req.n_rollouts,
             picked_option_key=req.picked_option_key,
             perspective=req.perspective,
+            horizon=req.horizon,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1127,6 +1152,7 @@ def api_import_game(req: ImportGameReq):
         seed=req.seed,
         human_seat=req.pov_seat,
         init_state=req.init_state,
+        ruleset=req.ruleset,
     )
     state = sess.replay_from_steps(req.steps)
     _session = sess
@@ -1144,6 +1170,8 @@ def api_import_as_puzzle(req: ImportGameReq):
             difficulties=_normalize_diffs(req.difficulties),
             max_choices=req.max_choices,
             init_state=req.init_state,
+            ruleset=req.ruleset,
+            original_cut=req.original_cut,
             must_include_idx=req.actual_idx,
             must_include_label=req.actual_label,
         )
@@ -1212,8 +1240,132 @@ def api_review_current_play():
 
 
 @app.get("/api/paipu/list")
-def api_paipu_list(category: str = "all"):
-    return {"entries": paipu_store.list_entries(category)}
+def api_paipu_list(category: str = "all", study: bool = False):
+    try:
+        entries = paipu_store.list_entries(category)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(503, "无法读取本机牌谱索引，已保留原文件。请检查 replays/index.json 和目录权限后重试。") from exc
+    response = {"entries": entries}
+    if study:
+        # Never attach a particular browser session or access token to an archive.
+        try:
+            progress = study_progress.read_all()
+        except (ValueError, OSError):
+            response["study_error"] = "复习记录暂时无法读取，已暂停排题以保护原有记录。"
+            return response
+        response.update(study_day=date.today().isoformat(), study_rows={})
+        for entry in entries:
+            for key, bad in _study_items(entry):
+                bad["study_key"] = key
+                if key in progress:
+                    response["study_rows"][key] = progress[key]
+    return response
+
+
+def _study_items(entry):
+    """Only the saved perspective contributes, never a seat clicked in the UI."""
+    if (entry.get("category") != "majsoul" or entry.get("source") != "majsoul"
+            or entry.get("ruleset") != "mjsoul" or entry.get("score_version") != SCORE_VERSION
+            or entry.get("ledger_version") != LEDGER_VERSION or entry.get("model_tag") != PrismModel.tag):
+        return
+    pov = entry.get("pov_seat")
+    if type(pov) is not int or not isinstance(entry.get("seats"), list):
+        return
+    seat = next((s for s in entry["seats"] if isinstance(s, dict) and s.get("seat") == pov), None)
+    if not seat or not isinstance(seat.get("by_topic"), dict) or not isinstance(seat.get("bads"), list):
+        return
+    for bad in seat["bads"]:
+        if (not isinstance(bad, dict) or not isinstance(bad.get("topic"), str) or bad["topic"] not in TOPICS
+                or type(bad.get("q_loss")) not in (int, float) or not Q_BAD_MIN <= bad["q_loss"] < float("inf")
+                or any(not isinstance(bad.get(k), str) or not bad[k] for k in ("actual", "best"))):
+            continue
+        try:
+            key = study_progress.key_for(entry, pov, bad)
+        except (TypeError, ValueError):
+            continue
+        yield key, bad
+
+
+class StudyLoadReq(BaseModel):
+    entry_id: str
+    key: str
+
+
+class StudyAnswerReq(BaseModel):
+    entry_id: str
+    token: str
+    action_idx: Optional[StrictInt] = None
+    assisted: bool = False
+
+
+def _study_bad(entry, key):
+    bad = next((b for k, b in _study_items(entry) if k == key), None)
+    if bad is None:
+        raise HTTPException(409, "题目或评分已更新，请返回复习列表重新选题。")
+    return bad
+
+
+@app.post("/api/study/load")
+def api_study_load(req: StudyLoadReq):
+    try:
+        entry, raw = paipu_store.load_entry_bytes(req.entry_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "这份牌谱已移除，请返回复习列表。") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(503, "无法读取本机牌谱或索引，请检查文件后重试。") from exc
+    bad = _study_bad(entry, req.key)
+    try:
+        previous = study_progress.read_all().get(req.key)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(503, "复习记录暂时无法读取。") from exc
+    if previous and previous["due"] > date.today().isoformat():
+        raise HTTPException(409, "这道题已安排下次复习，返回列表可刷新进度。")
+    try:
+        game = load_paipu_bytes(raw)
+    except Exception as exc:
+        raise HTTPException(409, "无法还原这份牌谱，请核对原文件。") from exc
+    if game["ruleset"] != "mjsoul":
+        raise HTTPException(409, "牌谱规则已变化，请在详情中重新评分。")
+    # Resolve the event against the current file on demand. No dependence on
+    # the short-lived import job cache or the position within an old bad list.
+    job = {"job_id": "", "mode": "puzzle", "pov_seat": entry["pov_seat"],
+           "items": [bad], "player_name": "", "room": entry.get("room", ""), "wall_mode": "original"}
+    puzzle = _load_turn(MajsoulLoadTurnReq(job_id="", num_choices=0), job, game)
+    choices = puzzle["all_legal"]
+    actual = next((o for o in choices if o.get("is_actual")), None)
+    if (not actual or actual["label"] != bad["actual"]
+            or actual.get("action_slot", actual["action_idx"]) != bad["actual_idx"]):
+        raise HTTPException(409, "原局动作与当前题目不符，请重新评分。")
+    best_q = max(o["q"] for o in choices)
+    # Allow ties and small numerical variation, but never present a position
+    # as an error when the current model no longer grades it as one.
+    if (not any(o["label"] == bad["best"] and o["q"] == best_q for o in choices)
+            or best_q - actual["q"] < Q_BAD_MIN):
+        raise HTTPException(409, "首选或恶手等级已变化，请在牌谱详情重新评分。")
+    try:
+        puzzle["study_token"] = study_progress.mint(req.key, puzzle, source=raw)
+    except ValueError as exc:
+        raise HTTPException(409, "无法校验复习题的合法候选，请重新评分。") from exc
+    return puzzle
+
+
+@app.post("/api/study/answer")
+def api_study_answer(req: StudyAnswerReq):
+    try:
+        key, verdict = study_progress.resolve(req.token, req.action_idx, req.assisted)
+    except ValueError as exc:
+        raise HTTPException(409, "本题已过期或动作无效，请重新打开个人复习。") from exc
+    try:
+        with paipu_store.locked_entry_bytes(req.entry_id) as (entry, raw):
+            _study_bad(entry, key)
+            row, changed = study_progress.record(key, verdict, token=req.token, source=raw)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "这份牌谱已移除，请返回复习列表。") from exc
+    except study_progress.StaleQuestion as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "未能保存复习进度，请检查本机存储后重试。") from exc
+    return {"key": key, "row": row, "changed": changed}
 
 
 @app.post("/api/paipu/save")
@@ -1239,7 +1391,10 @@ def api_paipu_file(entry_id: str):
 
 @app.delete("/api/paipu/{entry_id}")
 def api_paipu_delete(entry_id: str):
-    ok = paipu_store.delete_entry(entry_id)
+    try:
+        ok = paipu_store.delete_entry(entry_id)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(503, "未能更新牌谱索引，已保留原牌谱。请检查本机存储后重试。") from exc
     if not ok:
         raise HTTPException(status_code=404, detail="未找到该牌谱记录")
     return {"ok": True}
@@ -1297,6 +1452,59 @@ def api_associate_report(req: AssociateReportReq):
         raise HTTPException(400, str(exc)) from None
 
 
+def _import_local_replay(raw):
+    """Keep standalone logs distinct from reports converted from Mahjong Soul."""
+    if raw.startswith(b"\x1f\x8b"):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as f:
+                raw = f.read(24 * 1024 * 1024 + 1)
+        except (OSError, EOFError) as exc:
+            raise ValueError("无法解压这份牌谱。") from exc
+        if len(raw) > 24 * 1024 * 1024 or raw.startswith(b"\x1f\x8b"):
+            raise ValueError("请使用解压后小于 24 MiB 的单层牌谱文件。")
+    raw = raw.removeprefix(b"\xef\xbb\xbf").lstrip()
+    fmt = detect_paipu_format(raw)
+    if fmt == "unknown":
+        return _archive_import(mjai_report.extract_report(raw))
+    source = {"tenhou_xml": "tenhou", "dojo_mjai": "dojo"}.get(fmt, "majsoul")
+    record_id = ""
+    if fmt == "tenhou_json":
+        data = json.loads(raw)
+        if "split_logs" in data:
+            return _archive_import(mjai_report.extract_report(raw))
+        record = mjai_report.clean_record(data)
+        origin = data.get("dojo_majsoul")
+        if isinstance(origin, dict):
+            seat = origin.get("seat")
+            if origin.get("seat_detected") is False:
+                record.pop("_target_actor", None)
+            elif type(seat) is int and seat in range(4):
+                record["_target_actor"] = seat
+        for candidate in (data.get("_ms_uuid"), data.get("ref"), data.get("log_id"),
+                          origin.get("uuid") if isinstance(origin, dict) else None):
+            if isinstance(candidate, str) and (match := majsoul_fetch.GAME_ID.fullmatch(candidate)):
+                record_id = match["uuid"].lower()
+                break
+        rule = str((record.get("rule") or {}).get("disp") or "")
+        if record_id or isinstance(origin, dict) or re.search(r"雀魂|の間|之间", rule):
+            return _archive_import(record, record_id)
+        # A local Tenhou file does not become a converted Mahjong Soul
+        # report just because it uses the same portable log representation.
+        source = "tenhou"
+        raw = json.dumps(record, ensure_ascii=False, allow_nan=False).encode()
+    if source == "tenhou":
+        record_id = "tenhou-" + hashlib.sha256(raw).hexdigest()
+        if existing := _saved_match(record_id):
+            return existing
+    try:
+        review, entry = _review_and_archive_paipu(raw, source_uuid=record_id, source=source)
+    except (IndexError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("无法还原这份牌谱，请确认它是标准四麻完整牌谱。") from exc
+    if not entry:
+        raise HTTPException(500, "复盘已完成，但牌谱写入失败，请检查本地目录。")
+    return {"ok": True, "entry": entry, "review": review, "cached": False}
+
+
 @app.post("/api/paipu/import_report")
 async def api_import_report(request: Request):
     # Read the user-selected file locally. Do not serve markup or resolve embedded URLs.
@@ -1307,8 +1515,7 @@ async def api_import_report(request: Request):
             raise HTTPException(413, "报告文件过大，请选择小于 24 MiB 的 JSON 或经典 HTML。")
         raw.extend(part)
     try:
-        record = await run_in_threadpool(mjai_report.extract_report, bytes(raw))
-        return await run_in_threadpool(_archive_import, record)
+        return await run_in_threadpool(_import_local_replay, bytes(raw))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
@@ -1411,6 +1618,9 @@ def api_rescore(req: OpenSavedMajsoulReq):
         if meta.get("category") != "majsoul":
             raise ValueError("仅支持完整牌谱重新评分")
         game = load_paipu_bytes(raw)
+        if "seat_detected" in game:
+            game["seat_detected"] = (game["seat_detected"] is True
+                                     and game.get("pov_seat") == int(meta["pov_seat"]))
         game["pov_seat"] = int(meta["pov_seat"])
         with get_puzzle_bank().pause_background():
             review = evaluate_all_seats(game)
@@ -1534,12 +1744,16 @@ def api_get_majsoul_import_job(job_id: str):
 
 @app.post("/api/majsoul_load_turn")
 def api_majsoul_load_turn(req: MajsoulLoadTurnReq):
-    global _session
     with _import_lock:
         job = _import_jobs.get(req.job_id)
         game = _paipu_cache.get(job["paipu_id"]) if job else None
     if not job or not game:
         raise HTTPException(status_code=404, detail="导入任务或牌谱缓存已过期，请从雀魂重新点开导入")
+    return _load_turn(req, job, game)
+
+
+def _load_turn(req, job, game):
+    global _session
     items = job["items"]
     idx = int(req.item_index)
     if idx < 0 or idx >= len(items):
@@ -1553,7 +1767,7 @@ def api_majsoul_load_turn(req: MajsoulLoadTurnReq):
             ev_idx=int(it["ev_idx"]),
             pov_seat=int(job["pov_seat"]),
             wall_mode=w_mode,
-            game_mode=("4p-red-east" if re.search(r"东风|東風|四人[东東]", str(game.get("room", "")))
+            game_mode=game.get("game_mode") or ("4p-red-east" if re.search(r"东风|東風|四人[东東]", str(game.get("room", "")))
                        else "4p-red-half"),
         )
     except ValueError as exc:
@@ -1581,6 +1795,7 @@ def api_majsoul_load_turn(req: MajsoulLoadTurnReq):
             seed=spec["seed"],
             human_seat=spec["pov_seat"],
             init_state=spec["init_state"],
+            ruleset=spec["ruleset"],
         )
         state = sess.replay_from_steps(spec["steps"])
         _session = sess
@@ -1596,7 +1811,9 @@ def api_majsoul_load_turn(req: MajsoulLoadTurnReq):
             difficulties=_normalize_diffs(req.difficulties),
             max_choices=req.num_choices,
             init_state=spec["init_state"],
+            ruleset=spec["ruleset"],
             background=req.background,
+            original_cut=spec.get("original_cut"),
             must_include_idx=it.get("actual_idx"),
             must_include_label=it.get("actual"),
         )

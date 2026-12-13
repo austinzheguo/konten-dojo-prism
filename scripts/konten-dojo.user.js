@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         魂天道场 · 雀魂复盘
 // @namespace    https://github.com/iqichen/konten-dojo
-// @version      4.3.0
+// @version      4.7.1
 // @homepageURL  https://github.com/austinzheguo/konten-dojo-prism
 // @updateURL    https://raw.githubusercontent.com/austinzheguo/konten-dojo-prism/main/scripts/konten-dojo.user.js
 // @downloadURL  https://raw.githubusercontent.com/austinzheguo/konten-dojo-prism/main/scripts/konten-dojo.user.js
@@ -27,7 +27,7 @@
 
   const PAGE_WIN = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   // Keep the upstream @name and @namespace so installing Prism replaces the old capture script.
-  const VERSION = '4.3.0';
+  const VERSION = '4.7.1';
   const DOJO_URL = 'http://127.0.0.1:8765';
   const MAX_RAW_QUEUE = 120;
 
@@ -2326,7 +2326,7 @@
       return `<div class="rd-item">
         <div class="rd-row ${isFocus ? 'focus' : ''} ${hasBads ? 'clickable' : ''} ${isOpen ? 'open' : ''}" data-rd="${r.idx}" data-has-bads="${hasBads ? '1' : '0'}">
           <div class="rd-lbl"><span class="rd-caret">${hasBads ? (isOpen ? '▾' : '▸') : '·'}</span><span>${escHtml(r.label)}</span></div>
-          <div class="rd-delta ${dtCls}">${dtStr}</div>
+          <div class="rd-delta ${dtCls}" title="本局收支（新版报告已计入立直支出）">${dtStr}</div>
           <div class="rd-play ${pCls}">${Number.isFinite(r.play_score) ? r.play_score.toFixed(1) : "—"}</div>
           <div class="rd-luck ${lCls}">${r.luck_score}<small>${escHtml(r.luck_tag)}</small></div>
           <div class="rd-bad-col ${!hasBads ? 'none' : (isFocus ? 'focus' : '')}">${hasBads ? `${bads.length}手 ${isOpen ? '▴' : '▾'}` : '—'}</div>

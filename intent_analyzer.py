@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import riichienv
 
 from board_utils import seats_by_rank
+from match_rollout import MatchStats
 from rollout_hands import PublicRolloutSampler, original_hand_world
 
 from prism_engine import (
@@ -212,6 +213,26 @@ def _build_states_from_serialized(
     return states
 
 
+def _riichi_bonus_flags(events, seat):
+    """A call/kan interrupts both the opening cycle and an active ippatsu."""
+    first, declared, double, ippatsu = True, False, False, False
+    for e in events:
+        kind = e["type"]
+        if kind in ("chi", "pon", "daiminkan", "kakan", "ankan"):
+            first, ippatsu = False, False
+        if e.get("actor") != seat:
+            continue
+        if kind == "reach":
+            double = first
+        elif kind == "reach_accepted":
+            declared = ippatsu = True
+        elif kind == "dahai":
+            first = False
+            if declared:
+                ippatsu = False
+    return declared and double, ippatsu
+
+
 def _extract_win_yaku_and_bare_pts(
     pre_hand: List[int],
     pre_melds: list,
@@ -223,6 +244,7 @@ def _extract_win_yaku_and_bare_pts(
     round_wind: int,
     fallback_pts: int,
     *, chankan=False, rinshan=False, haitei=False, houtei=False, first_turn=False,
+    double_riichi=False, ippatsu=False,
 ) -> Tuple[List[int], int]:
     """Strategic yaku and the old adjusted display only. Never used for the actual payout."""
     try:
@@ -230,7 +252,7 @@ def _extract_win_yaku_and_bare_pts(
         cond = riichienv.Conditions(
             tsumo=is_tsumo,
             riichi=is_riichi,
-            ippatsu=False, chankan=chankan, rinshan=rinshan,
+            double_riichi=double_riichi, ippatsu=ippatsu, chankan=chankan, rinshan=rinshan,
             haitei=haitei, houtei=houtei, tsumo_first_turn=first_turn,
             player_wind=player_wind,
             round_wind=round_wind,
@@ -387,6 +409,8 @@ def analyze_puzzle_options(
     on_partial: Optional[Callable[[Dict[int, Dict[str, Any]], int, int], None]] = None,
     force_all_options: bool = False,
     perspective: str = "public",
+    ruleset: str = "tenhou",
+    horizon: str = "hand",
 ) -> Optional[Dict[int, Dict[str, Any]]]:
     """Run batched Epsilon-Prism v760 Monte Carlo rollouts with Common Random Numbers for each option.
 
@@ -397,7 +421,10 @@ def analyze_puzzle_options(
         raise ValueError("不支持的推演视角。")
     if len({opt["action_idx"] for opt in ranked_options}) != len(ranked_options):
         raise ValueError("推演选项编号重复，请重新出题。")
-    sampler = (PublicRolloutSampler(base_env.game_mode, kyoku_events, pov_seat)
+    if horizon not in ("hand", "match"):
+        raise ValueError("不支持的推演范围。")
+    terminal = MatchStats(ranked_options, pov_seat, perspective, ruleset) if horizon == "match" else None
+    sampler = (PublicRolloutSampler(base_env.game_mode, kyoku_events, pov_seat, ruleset=ruleset)
                if perspective == "public" else None)
     model = PrismModel.get()
     is_oya = int(base_env.oya) == pov_seat
@@ -410,7 +437,7 @@ def analyze_puzzle_options(
             static_info[aidx] = compute_discard_ukeire(board, opt["pai"])
         else:
             static_info[aidx] = {}
-        static_info[aidx]["perspective"] = perspective
+        static_info[aidx].update(perspective=perspective, ruleset=ruleset)
 
     # 2) Run N_rollouts x N_options in hardware-optimal chunks
     base_seed = random.randint(1, 2_000_000_000)
@@ -419,7 +446,12 @@ def analyze_puzzle_options(
     # One sampled world per trial, cloned for every candidate.
     # Send partial counts after each chunk.
     chunk_cap = model.hw_profile["rollout_chunk_cap"]
-    if chunk_cap <= 0:
+    continuation = random.Random(base_seed ^ 0xC4A52B)
+    if terminal:
+        # Keep initial progress responsive even in a long East 1 continuation.
+        size = 16 if chunk_cap <= 0 else max(4, min(16, chunk_cap // 2))
+        chunk_ranges = [(s, min(n_rollouts, s + size)) for s in range(0, n_rollouts, size)]
+    elif chunk_cap <= 0:
         if on_partial is not None and n_rollouts > 120:
             step_r = 100
             chunk_ranges = [(s, min(n_rollouts, s + step_r)) for s in range(0, n_rollouts, step_r)]
@@ -491,7 +523,7 @@ def analyze_puzzle_options(
 
         worlds = list(model._encode_pool.map(_build_world_games, range(start_r, end_r)))
         games = [g for world in worlds for g in world]
-        if not games and start_r == 0:
+        if not games and start_r == 0 and not terminal:
             # The public constraints are not satisfiable within our sampling
             # budget. Do not spend a long deep job retrying or invent a draw.
             break
@@ -579,6 +611,8 @@ def analyze_puzzle_options(
                     continue
 
                 g["done"] = True
+                if terminal:
+                    continue
                 st = g["result"] = _empty_stats()
                 new_evs = env.mjai_log[g["init_log_len"]:]
                 pov_riichi = g["init_riichi"]
@@ -617,6 +651,8 @@ def analyze_puzzle_options(
                                     pov_act.tile if pov_act.tile is not None else raw_last)
                                 if win_tid is not None:
                                     p_wind = (pov_seat - pre_oya) % 4
+                                    double, ippatsu = _riichi_bonus_flags(
+                                        [*kyoku_events, *new_evs], pov_seat) if pre_riichi else (False, False)
                                     yakus, bare_pts = _extract_win_yaku_and_bare_pts(
                                         pre_hand,
                                         pre_melds,
@@ -631,7 +667,12 @@ def analyze_puzzle_options(
                                         haitei=is_tsumo and pre_last and not pre_rinshan,
                                         houtei=not is_tsumo and pre_last and not chankan,
                                         first_turn=pre_first and is_tsumo,
+                                        double_riichi=double, ippatsu=ippatsu,
                                     )
+                                    # When a new hand auto-starts, the engine clears win_results.
+                                    settled_win = env.win_results.get(pov_seat)
+                                    if settled_win is not None:
+                                        yakus = list(settled_win.yaku)
                                     for yid in set(yakus):
                                         if yid in YAKU_CN:
                                             st["yaku_cnt"][yid] += 1
@@ -653,11 +694,19 @@ def analyze_puzzle_options(
                 if pov_called and g["init_calls"] == 0:
                     st["calls"] += 1
 
+        if terminal:
+            if not terminal.advance(worlds, model, continuation, cancel_check):
+                return None
+            if on_partial is not None and end_r < n_rollouts:
+                on_partial(terminal.report(), end_r, n_rollouts)
+            continue
         for world in worlds:
             _collect_paired_world(stats, world)
         if on_partial is not None and end_r < n_rollouts:
             on_partial(_summarize_rollout_stats(ranked_options, stats, static_info, is_oya), end_r, n_rollouts)
 
+    if terminal:
+        return terminal.report()
     # 4) Only completed hands contribute to each option.
     return _summarize_rollout_stats(ranked_options, stats, static_info, is_oya)
 

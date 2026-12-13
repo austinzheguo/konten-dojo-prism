@@ -1,6 +1,6 @@
 # Source and licenses / 来源与许可 / 原作とライセンス
 
-Konten Dojo Prism is an independent, unofficial adaptation of **魂天道场**. The version number 4.5.0 refers to this project. The model identifier v760 comes from Epsilon.
+Konten Dojo Prism is an independent, unofficial adaptation of **魂天道场**. The version number 4.7.1 refers to this project. The model identifier v760 comes from Epsilon.
 
 | Component | Source and terms |
 | --- | --- |

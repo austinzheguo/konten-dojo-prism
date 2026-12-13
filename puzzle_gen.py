@@ -4,9 +4,11 @@ import random
 import threading
 import time
 import uuid
+from collections import Counter, deque
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import riichienv
+from dojo_rules import make_env
 
 from board_utils import (
     compute_hand_shanten_waits,
@@ -22,6 +24,8 @@ from intent_analyzer import analyze_puzzle_options, compute_discard_ukeire, coun
 from prism_engine import (
     DISP_TEMP,
     PrismModel,
+    Q_BAD_MIN,
+    Q_BEST_MAX,
     is_near_best,
     PlayerView,
     match_idx_to_legal,
@@ -67,6 +71,10 @@ class PuzzleBank:
         self.model = PrismModel.get()
         self.pool: Dict[str, List[dict]] = {k: [] for k in self.SCENARIO_KEYS}
         self._last_avoid_rank = None
+        self._avoid_streak = 0
+        self._recent_avoid = deque(maxlen=8)
+        self._recent_avoid_sides = deque(maxlen=16)
+        self._recent_calls = deque(maxlen=8)
 
         # Background worker state: analyzes current puzzle first (with instant cancellation on next-puzzle),
         # then pre-warms a small queue of ready puzzles for the active (scenario, num_choices)
@@ -181,6 +189,8 @@ class PuzzleBank:
             on_partial=partial_wrap,
             force_all_options=bool(job_meta.get("force_all_options", False)),
             perspective=job_meta.get("perspective", "public"),
+            ruleset=job_meta.get("ruleset", "tenhou"),
+            horizon=job_meta.get("horizon", "hand"),
         )
         if res is None:
             return None
@@ -404,34 +414,79 @@ class PuzzleBank:
         return 4 if n_int >= 4 else 2
 
     @staticmethod
-    def _matches_q_window(qs, ps, num_choices: int, allow_small: bool = False) -> bool:
-        """Single source of truth for Q-loss geometry puzzle selection across 2/4/free modes."""
+    def _matches_q_window(qs, ps, num_choices: int) -> bool:
+        """Ordinary discard questions use the leading two/four candidates."""
         if len(qs) < 2:
             return False
         q0, q1 = float(qs[0]), float(qs[1])
         dq01 = q0 - q1
-        if num_choices == 2 or (allow_small and len(qs) < 4):
+        if num_choices == 2:
             return (float(ps[0]) + float(ps[1])) >= 72.0 and 0.18 <= dq01 <= 0.95
         if len(qs) < 4:
             return False
         dq03 = q0 - float(qs[3])
         return float(sum(ps[:4])) >= 72.0 and 0.15 <= dq01 <= 0.90 and 0.60 <= dq03 <= 3.00
 
+    @staticmethod
+    def _decision_pair(candidates):
+        """Compare the best actions on opposite sides of the actual decision.
+
+        The second-best chi or riichi discard may still be on the same side.
+        A win takes precedence over other actions in a response window.
+        """
+        first = {}
+        for c in candidates:
+            first.setdefault(c.get("mjai", {}).get("type"), c)
+        if "hora" in first:
+            other = next((c for c in candidates if c["mjai"]["type"] != "hora"), None)
+            if other:
+                return "win", first["hora"], other
+        if "none" in first:
+            call = next((c for c in candidates if c["mjai"]["type"] in ("chi", "pon", "daiminkan")), None)
+            if call:
+                return "call", call, first["none"]
+        if "reach" in first and "dahai" in first:
+            return "riichi", first["reach"], first["dahai"]
+        return None
+
     @classmethod
     def _matches_window(cls, all_cands: List[dict], num_choices: int, scenario: str = "all") -> bool:
-        allow_small = scenario in ("call", "riichi")
-        eff_k = 4 if num_choices == 0 else num_choices
         if len(all_cands) < 2:
             return False
-        sub = all_cands[: min(len(all_cands), eff_k)]
-        return cls._matches_q_window([c["q"] for c in sub], [c["prob"] for c in sub], eff_k, allow_small=allow_small)
+        pair = cls._decision_pair(all_cands)
+        if pair and scenario in (pair[0], "all_last", "avoid_four"):
+            kind, a, b = pair
+            # Scored exercises must contain a real contrast. Keep close
+            # decisions for two-choice warmups. Upper bounds are selection
+            # heuristics only and never modify the model's grade.
+            minimum = .18 if num_choices == 2 else Q_BEST_MAX
+            # A small ron can lock in fourth. A large gap is particularly
+            # informative there, whether or not Prism chooses to pass.
+            ceiling = {"call": 3.0, "riichi": 4.0, "win": math.inf}[kind]
+            return minimum <= abs(a["q"] - b["q"]) <= ceiling
+        eff_k = 4 if num_choices == 0 else num_choices
+        sub = all_cands[:eff_k]
+        return cls._matches_q_window([c["q"] for c in sub], [c["prob"] for c in sub], eff_k)
+
+    @classmethod
+    def _avoid_focus(cls, candidates, board):
+        pair = cls._decision_pair(candidates)
+        if pair:
+            return pair[0]
+        if any(board.get("riichi_declared", [])[1:]) or any(
+            sum(m["type"] != "ankan" for m in melds) >= 2 for melds in board.get("melds", [])[1:]
+        ):
+            return "pressure"
+        return "discard"
 
     @staticmethod
     def _sample_kyoku_init(target_scenario: Optional[str] = None) -> dict:
         """Sample round conditions, targeting South 4 for both final-hand drills."""
         r = 0.95 if target_scenario in ("all_last", "avoid_four") else random.random()
         honba = random.choices([0, 1, 2], weights=[68, 24, 8])[0]
-        kyotaku = random.choices([0, 1, 2], weights=[76, 18, 6])[0]
+        # A carried deposit requires an earlier draw, which increments honba.
+        # This is an opening snapshot. New declarations can still add sticks.
+        kyotaku = random.choices([0, 1, 2], weights=[76, 18, 6])[0] if honba else 0
         total = 100000 - kyotaku * 1000
 
         def _rebalance(raw: List[int], lo: int, hi: int) -> List[int]:
@@ -464,7 +519,9 @@ class PuzzleBank:
         elif r < 0.40:
             round_wind = 0
             oya = random.choices([0, 1, 2, 3], weights=[35, 25, 20, 20])[0]
-            if oya == 0 and (honba == 0 or random.random() < 0.55):
+            if oya == 0:
+                # The first hand of a new match cannot start with an arbitrary
+                # spread. Draw continuations are sampled in later hands instead.
                 return {"round_wind": 0, "oya": 0, "scores": [25000, 25000, 25000, 25000], "honba": 0, "kyotaku": 0}
             std_pts = 5000 if oya <= 1 else 7200
             scores = _rebalance([random.gauss(25000, std_pts) for _ in range(4)], 12000, 44000)
@@ -536,7 +593,7 @@ class PuzzleBank:
         for _ in range(n_rounds):
             seed = random.randint(1, 2147483647)
             init_st = self._sample_kyoku_init(target_stage)
-            env = riichienv.RiichiEnv(game_mode=game_mode, seed=seed)
+            env = make_env(game_mode, seed, "mjsoul")
             obs_map = env.reset(**init_st)
             rounds.append({
                 "seed": seed,
@@ -610,20 +667,26 @@ class PuzzleBank:
                         legal, res["chosen_idx"], res["kan_tile_idx"], obs=obs, state=r["states"][p], actor=p
                     )
                     # The post-declaration discard belongs to the preceding choice.
-                    # Don't serve forced wins as randomly generated puzzles.
-                    if (not any_past_early or r["states"][p]._declaring
-                            or res["greedy_idx"] == 43):
+                    if not any_past_early or r["states"][p]._declaring:
                         continue
                     turn = max(1, int(r["states"][p].at_turn))
                     if turn < self.MIN_COLLECT_TURN or turn > 15:
                         continue
                     all_cands = res["candidates"]
-                    if len(all_cands) >= 2 and any(self._matches_window(all_cands, k, "call") for k in (2, 4)):
+                    if any(self._matches_window(all_cands, k, "avoid_four") for k in (2, 4)):
                         env = r["env"]
                         log = env.mjai_log
                         kyoku_slice = list(log[find_last_kyoku_start(log):])
                         board = rotate_kyoku_state(reconstruct_kyoku_state(kyoku_slice), p)
                         primary_st, tags = self._classify_scenarios(env, p, all_cands, board, kyoku_slice)
+                        focus = self._avoid_focus(all_cands, board)
+                        if focus == "win":
+                            # Passing up a win deserves its own South 4
+                            # context. Never mix it into a generic call quiz.
+                            if ("avoid_four" not in tags or board["seat_ranks"][0] != 4
+                                    or board["oya"] == 0 or max(board["scores"]) < 30000):
+                                continue
+                            primary_st, tags = "avoid_four", ["avoid_four"]
                         # For scarce riichi/defense decisions, any turn >= min_turn is an immediate high-value hit
                         eff_min_turn = self.SCENARIO_MIN_TURN.get(target_stage, min_turn) if target_stage in ("riichi", "defense") else min_turn
                         is_target_hit = (
@@ -640,6 +703,7 @@ class PuzzleBank:
                         sh, waits = compute_hand_shanten_waits(list(env.hands[p]), r["states"][p])
                         snap = {
                             "stage": primary_st,
+                            "focus": focus,
                             "tags": tags,
                             "turn": turn,
                             "shanten": sh,
@@ -653,6 +717,7 @@ class PuzzleBank:
                             "replay": {
                                 "seed": r["seed"],
                                 "game_mode": game_mode,
+                                "ruleset": "mjsoul",
                                 "difficulties": ["saint", "saint", "saint"],
                                 "pov_seat": p,
                                 "init_state": r["init_state"],
@@ -660,7 +725,9 @@ class PuzzleBank:
                             },
                         }
                         collected.append((tags, snap))
-                        if is_target_hit:
+                        # Stopping at the first eligible discard starves the
+                        # pool of later riichi and under-pressure choices.
+                        if is_target_hit and (target_stage != "avoid_four" or turn >= 11):
                             found_target = True
 
             for ri, r in enumerate(active):
@@ -683,16 +750,50 @@ class PuzzleBank:
         """Consume a shared snapshot across its scenario pools under self.lock."""
         selected = self.pool[stage][index]
         if stage == "avoid_four":
-            self._last_avoid_rank = selected["board"]["seat_ranks"][0]
+            rank = selected["board"]["seat_ranks"][0]
+            self._avoid_streak = self._avoid_streak + 1 if rank == self._last_avoid_rank else 1
+            self._last_avoid_rank = rank
+            self._recent_avoid.append(selected.get("focus", "discard"))
+            self._recent_avoid_sides.append(self._decision_side(selected))
+        if stage == "call":
+            self._recent_calls.append(self._call_profile(selected))
         seed = selected["replay"].get("seed")
-        for key, pool in self.pool.items():
-            if (stage == "avoid_four" or key == "avoid_four") and seed is not None:
-                # Don't offer the same South 4 hand from the rival's seat
-                # after the user has already seen one player's hidden tiles.
+        for pool in self.pool.values():
+            if seed is not None:
+                # Once a hand has been shown, avoid reusing it even at
+                # another turn, perspective or difficulty.
                 pool[:] = [item for item in pool if item["replay"].get("seed") != seed]
             else:
                 pool[:] = [item for item in pool if item is not selected]
         return selected
+
+    @classmethod
+    def _decision_side(cls, item):
+        pair = cls._decision_pair(item["valid_cands"])
+        if pair:
+            kind, act, alternative = pair
+            return kind, act["q"] > alternative["q"]
+        return None
+
+    @classmethod
+    def _call_profile(cls, item):
+        pair = cls._decision_pair(item["valid_cands"])
+        if not pair:
+            return None
+        _, call, skip = pair
+        return (call["q"] > skip["q"], abs(call["q"] - skip["q"]) >= Q_BAD_MIN)
+
+    def _store_snapshot(self, tags, snap):
+        """Avoid letting plentiful ordinary discards evict scarce topics."""
+        for tag in tags:
+            pool = self.pool[tag]
+            if len(pool) >= self.POOL_CAP:
+                remove = 0
+                if tag == "avoid_four":
+                    common = Counter(x.get("focus", "discard") for x in pool).most_common(1)[0][0]
+                    remove = next(i for i, x in enumerate(pool) if x.get("focus", "discard") == common)
+                pool.pop(remove)
+            pool.append(snap)
 
     def _pop_matching(
         self,
@@ -700,18 +801,50 @@ class PuzzleBank:
         num_choices: int,
         target_turn: Optional[int] = None,
         max_turn_diff: Optional[int] = None,
+        prefer_switch: bool = False,
     ) -> Optional[dict]:
         cands = []
+        # Preserve rare situations in which Prism recommends foregoing a win.
+        # Using another turn from that hand would retire all of its snapshots.
+        reserved = {
+            item["replay"]["seed"] for item in self.pool[stage]
+            if stage == "avoid_four" and item.get("focus") == "win" and item["replay"].get("seed") is not None
+            and self._decision_side(item) == ("win", False)
+            and self._matches_window(item["valid_cands"], num_choices, stage)
+        }
         for i, item in enumerate(self.pool[stage]):
             if not self._matches_window(item["valid_cands"], num_choices, stage):
                 continue
             dist = abs(item["turn"] - target_turn) if target_turn is not None else 0
-            if max_turn_diff is not None and dist > max_turn_diff:
-                continue
-            # Prefer switching between defending third and chasing from fourth
-            # when possible. Never simulate an extra batch just to switch sides.
             repeat = stage == "avoid_four" and item["board"]["seat_ranks"][0] == self._last_avoid_rank
-            cands.append((repeat, dist, random.random(), i))
+            # Give a scarce opportunity to get out of fourth priority over
+            # exact turn matching. After two questions in the same seat role,
+            # try one fresh batch before falling back to the current pool.
+            if stage == "avoid_four" and prefer_switch and self._avoid_streak >= 2 and repeat:
+                continue
+            if max_turn_diff is not None and dist > max_turn_diff and not (
+                stage == "avoid_four" and (item.get("focus") == "win" or not repeat and self._avoid_streak >= 2)
+            ):
+                continue
+            frequency = 0
+            side_count = 0
+            if stage == "avoid_four":
+                focus = item.get("focus", "discard")
+                side = self._decision_side(item)
+                if item["replay"].get("seed") in reserved and side != ("win", False):
+                    continue
+                if side:
+                    side_count = self._recent_avoid_sides.count(side)
+                frequency = self._recent_avoid.count(focus)
+                if focus == "win":
+                    # Opportunities to win are scored separately. Offer
+                    # one periodically and leave room for normal practice.
+                    if frequency:
+                        continue
+                    frequency = -2 if side == ("win", False) and not side_count else -1
+            elif stage == "call":
+                frequency = self._recent_calls.count(self._call_profile(item))
+            cands.append((repeat, frequency, side_count, dist, random.random(), i))
         if not cands:
             return None
         cands.sort()
@@ -793,6 +926,16 @@ class PuzzleBank:
             "q_diff": max_q - c["q"],
         }
 
+    @staticmethod
+    def _with_original_cut(option, replay):
+        """Keep one grade per face, but reproduce the public discard signal."""
+        cut = replay.get("original_cut")
+        if (isinstance(cut, dict) and type(cut.get("tsumogiri")) is bool
+                and cut.get("mjai_type") in ("dahai", "reach")
+                and option["mjai_type"] == cut["mjai_type"] and option["pai"] == cut.get("pai")):
+            return dict(option, tsumogiri=cut["tsumogiri"])
+        return option
+
     def _finalize_puzzle_obj(
         self,
         *,
@@ -842,19 +985,20 @@ class PuzzleBank:
                 if extra_special:
                     cands = cands + extra_special
 
-        # Two strong calls (or two strong riichi discards) must not hide
-        # the pass / non-riichi alternative in a specialized question.
-        if stage in ("call", "riichi"):
-            groups = ({"none"}, {"chi", "pon", "daiminkan"}) if stage == "call" else ({"reach"}, {"dahai"})
-            for group in groups:
-                if any(c["mjai"]["type"] in group for c in cands):
-                    continue
-                alternative = next((c for c in all_cands if c["mjai"]["type"] in group), None)
-                if alternative is not None:
-                    if top_k == 2:
-                        cands[-1] = alternative
-                    else:
-                        cands.append(alternative)
+        # Preserve both sides of the question, even when several variants
+        # of one side outrank the other. Always retain Prism's best move.
+        pair = self._decision_pair(all_cands)
+        if pair and (stage in ("call", "riichi", "all_last", "avoid_four") or pair[0] == "win"):
+            _, action, alternative = pair
+            if top_k == 2:
+                cands = [all_cands[0], alternative if all_cands[0] is action else action]
+            else:
+                required = [action, alternative]
+                if pair[0] == "win":
+                    required.extend(c for c in all_cands if c["mjai"]["type"] == "none")
+                for candidate in required:
+                    if candidate not in cands:
+                        cands.append(candidate)
 
         actual_cand = self._find_matching_candidate(all_cands, must_include_idx, must_include_label)
         actual_idx = actual_cand["option_key"] if actual_cand is not None else None
@@ -870,7 +1014,7 @@ class PuzzleBank:
         discard_info = {}
 
         def _build_opt(c: dict, rank_idx: int, rel_p: float) -> dict:
-            opt = self._rollout_option(c, max_q)
+            opt = self._with_original_cut(self._rollout_option(c, max_q), replay_info)
             if opt["mjai_type"] in ("dahai", "reach") and opt["pai"]:
                 # Ranking, declaring riichi and discarding a red copy do not
                 # change the post-discard shape or the number of unseen tiles.
@@ -956,6 +1100,7 @@ class PuzzleBank:
             # Include the real move even when its estimated loss is large.
             # Imported mistakes need the same number of trials for all choices.
             "force_all_options": imported,
+            "ruleset": replay_info.get("ruleset", "tenhou"),
             "n_rollouts": n_rollouts,
         }
         self._store_job_meta(puzzle_id, job_meta)
@@ -975,7 +1120,8 @@ class PuzzleBank:
                 return None
             with self.lock:
                 max_diff = 2 if attempt == 0 else (3 if attempt == 1 else None)
-                picked = self._pop_matching(stage, num_choices, target_turn=target_turn, max_turn_diff=max_diff)
+                picked = self._pop_matching(stage, num_choices, target_turn=target_turn,
+                                            max_turn_diff=max_diff, prefer_switch=attempt == 0)
             if picked is not None:
                 break
             collected = self._rollout_batch_rounds(
@@ -988,10 +1134,7 @@ class PuzzleBank:
             if collected:
                 with self.lock:
                     for tags, snap in collected:
-                        for t in tags:
-                            if len(self.pool[t]) >= self.POOL_CAP:
-                                self.pool[t].pop(0)
-                            self.pool[t].append(snap)
+                        self._store_snapshot(tags, snap)
             if cancel_check is not None and cancel_check():
                 return None
 
@@ -1009,8 +1152,15 @@ class PuzzleBank:
                         has_trap = 1 if (eff_k == 4 and len(vc) >= 4 and (vc[0]["q"] - vc[3]["q"]) >= 0.60) else 0
                         return (enough, has_trap, -abs(dq01 - 0.35))
 
-                    best_i = max(range(len(pool_list)), key=lambda i: _score_fallback(pool_list[i]))
-                    picked = self._take_snapshot(stage, best_i)
+                    eligible = [
+                        i for i, item in enumerate(pool_list)
+                        if num_choices == 2 or not is_near_best(
+                            item["valid_cands"][0]["q"] - item["valid_cands"][:4][-1]["q"]
+                        )
+                    ]
+                    if eligible:
+                        best_i = max(eligible, key=lambda i: _score_fallback(pool_list[i]))
+                        picked = self._take_snapshot(stage, best_i)
 
         if picked is None:
             raise RuntimeError(f"「{self.SCENARIO_CN[stage]}」暂未找到合适题目，请重试或切换场景")
@@ -1058,6 +1208,8 @@ class PuzzleBank:
         max_choices: int = 4,
         init_state: Optional[dict] = None,
         background: bool = False,
+        ruleset: str = "tenhou",
+        original_cut: Optional[dict] = None,
         must_include_idx: Optional[int] = None,
         must_include_label: Optional[str] = None,
     ) -> dict:
@@ -1065,7 +1217,7 @@ class PuzzleBank:
         self.start_worker()
         pov = int(pov_seat) % 4
         env, obs_map, states, kyoku_start = replay_env_to_steps(
-            seed, game_mode, steps, encode_seat=pov, init_state=init_state
+            seed, game_mode, steps, encode_seat=pov, init_state=init_state, ruleset=ruleset
         )
         if env.done() or pov not in obs_map:
             raise ValueError("该局面当前不是可操作回合，无法转为一念之间题目")
@@ -1086,6 +1238,8 @@ class PuzzleBank:
         replay_info = {
             "seed": int(seed),
             "game_mode": game_mode,
+            "ruleset": ruleset,
+            **({"original_cut": original_cut} if original_cut else {}),
             "difficulties": difficulties or ["saint", "saint", "saint"],
             "pov_seat": pov,
             "init_state": init_state,
@@ -1167,13 +1321,19 @@ class PuzzleBank:
         n_rollouts: Optional[int] = None,
         picked_option_key: Optional[int] = None,
         perspective: str = "public",
+        horizon: str = "hand",
     ) -> dict:
         """Start a high-precision deep rollout (default 500 GPU / 200 CPU) for an active or imported puzzle."""
         if perspective not in ("public", "original"):
             raise ValueError("未知的推演视角")
         self.start_worker()
         target_n = int(n_rollouts) if n_rollouts else self.deep_rollouts_target()
-        target_n = max(50, min(1000, target_n))
+        if horizon not in ("hand", "match"):
+            raise ValueError("未知的推演范围")
+        match = horizon == "match"
+        if match and (not ranked or len(ranked) != 2):
+            raise ValueError("终局推演需选择两种不同打法")
+        target_n = max(10, min(200, int(n_rollouts or 40))) if match else max(50, min(1000, target_n))
 
         base_meta = None
         if puzzle_id:
@@ -1181,21 +1341,24 @@ class PuzzleBank:
                 base_meta = self._job_metas.get(puzzle_id)
 
         if base_meta is not None:
+            ruleset = base_meta.get("ruleset", "tenhou")
             env_snap = base_meta["env_snap"]
             kyoku_events = base_meta["kyoku_events"]
             pov_seat = base_meta["pov_seat"]
             board = base_meta["board"]
             opts_to_run = self._deep_options(
-                base_meta["all_legal"], ranked, picked_option_key, cached_ranked=base_meta["ranked"]
+                base_meta["all_legal"], ranked, None if match else picked_option_key,
+                cached_ranked=None if match else base_meta["ranked"]
             )
         elif replay and replay.get("seed") is not None:
+            ruleset = replay.get("ruleset", "tenhou")
             pov_seat = int(replay.get("pov_seat", 0)) % 4
             env, obs_map, states, kyoku_start = replay_env_to_steps(
                 int(replay["seed"]),
                 str(replay.get("game_mode") or "4p-red-half"),
                 list(replay.get("steps") or []),
                 encode_seat=pov_seat,
-                init_state=replay.get("init_state"),
+                init_state=replay.get("init_state"), ruleset=ruleset,
             )
             if env.done() or pov_seat not in obs_map:
                 raise ValueError("该局面无法还原到可操作回合，无法启动深度推演")
@@ -1204,8 +1367,9 @@ class PuzzleBank:
             board = rotate_kyoku_state(reconstruct_kyoku_state(kyoku_events), pov_seat)
             res = self.model.evaluate_state(states[pov_seat], pov_seat, "konten", obs_map[pov_seat].legal_actions())
             all_cands = self._puzzle_candidates(res.get("candidates") or res["top"])
-            legal = [self._rollout_option(c, all_cands[0]["q"]) for c in all_cands]
-            opts_to_run = self._deep_options(legal, ranked, picked_option_key)
+            legal = [self._with_original_cut(self._rollout_option(c, all_cands[0]["q"]), replay)
+                     for c in all_cands]
+            opts_to_run = self._deep_options(legal, ranked, None if match else picked_option_key)
         else:
             raise ValueError("缺少题目缓存或读档信息，无法启动深度推演")
 
@@ -1217,6 +1381,8 @@ class PuzzleBank:
             "pov_seat": pov_seat,
             "board": board,
             "ranked": opts_to_run,
+            "ruleset": ruleset,
+            "horizon": horizon,
             "n_rollouts": target_n,
             "force_all_options": True,
             "perspective": perspective,
@@ -1230,6 +1396,7 @@ class PuzzleBank:
             "analysis_id": analysis_id,
             "n_rollouts": target_n,
             "perspective": perspective,
+            "horizon": horizon,
             "status": "computing",
         }
 

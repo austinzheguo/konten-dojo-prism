@@ -1105,6 +1105,23 @@
   .pz-stats-pop {
     padding: 10px;
   }
+  #pzStatsPop {
+    max-height: 62vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  #pzStatsPop .rank-hero-row { grid-template-columns: 1.15fr 1fr; }
+  #pzStatsPop .stage-col {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
+  }
+  #pzStatsPop .stage-line small { margin-left: 6px; }
+  #pzStatsPop .stage-line, #pzStatsPop .stage-line small { font-size: 11px; }
+  #pzBreakdown { margin-top: 8px; }
+  #pzBreakdown > summary { padding-block: 6px; }
+  #pzBreakdown > summary b { font-size: 12px; }
 
   /* Sticky Floating Action Capsule: flex:1 keeps Y-position rock-steady before/after answer, sticky clamps on overflow */
   .pz-scroll-wrap {

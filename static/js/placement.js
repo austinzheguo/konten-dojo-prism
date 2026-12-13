@@ -23,8 +23,19 @@ const Placement = (() => {
     const east = (replay?.game_mode ?? board.game_mode) === "4p-red-east";
     const round = "东南西".indexOf(match[1]) * 4 + hand;
     const riichi = seats.map(s=>board.riichi_declared?.[s]===true);
-    return {scores, pov, byRank, rank:byRank.indexOf(0)+1, east, riichi,
+    const payer = board.pending_riichi;
+    const pending = isSeat(payer) && payer !== 0 && riichi[payer] && scores[payer]>=1000 ? payer : null;
+    return {scores, pov, byRank, rank:byRank.indexOf(0)+1, east, riichi, pending,
       dealer: board.oya, honba:board.honba, pot:board.kyotaku, round, last:east?4:8};
+  }
+
+  // The declaration discard must pass the ron window before the stick is paid.
+  function afterDeclaration(ctx) {
+    if (!isSeat(ctx.pending)) return ctx;
+    const scores=ctx.scores.slice();
+    scores[ctx.pending]-=1000;
+    const byRank=order(scores, ctx.pov);
+    return {...ctx,scores,byRank,pot:ctx.pot+1,rank:byRank.indexOf(0)+1,pending:null};
   }
 
   // Enumerate standard values up through a single yakuman. 30fu 4han
@@ -71,7 +82,7 @@ const Placement = (() => {
     const lead=scores[after[0]]>=30000;
     let next;
     if (scores.some(n=>n<0)) next="击飞终局";
-    else if (ctx.round>ctx.last && lead) next="终局";
+    else if (ctx.round>ctx.last && lead && (winner!==ctx.dealer || after[0]===winner)) next="终局";
     else if (winner===ctx.dealer) next=ctx.round===ctx.last && after[0]===winner && lead ? "庄家和止" : "庄家连庄";
     else if (ctx.round===ctx.last && !lead) next=ctx.east?"南入":"西入";
     else if (ctx.round===ctx.last+4 || (ctx.round>=ctx.last && lead)) next="终局";
@@ -143,6 +154,6 @@ const Placement = (() => {
              !paired(row,map[key]))) throw new Error("顺位存档的样本或配对计数不一致");
     }
   }
-  return {order,situation,sheet,settle,minimum,thresholds,afterStick,drawRanks,counts,paired,validateArchive};
+  return {order,situation,afterDeclaration,sheet,settle,minimum,thresholds,afterStick,drawRanks,counts,paired,validateArchive};
 })();
 if (typeof module!=="undefined" && module.exports) module.exports=Placement;

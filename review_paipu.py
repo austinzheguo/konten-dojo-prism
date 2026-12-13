@@ -44,6 +44,8 @@ from board_utils import (
 from prism_scoring import (
     REPORT_FIELDS, SCORE_VERSION, DecisionStats, grade_decision as _grade_decision,
 )
+from replay_settlement import LEDGER_VERSION, by_seat, normalize_scores
+from review_topics import PublicTable, decision_topic
 from prism_engine import (
     PrismModel,
     TILE_NAMES_37,
@@ -147,23 +149,20 @@ def detect_paipu_format(raw_bytes: bytes) -> str:
 # =====================================================================
 def _convert_majsoul(data: dict) -> dict:
     head = data.get("head") or {}
-    players = [p.get("nickname") or f"席{i}" for i, p in enumerate(head.get("players") or [])]
-    while len(players) < 4:
-        players.append(f"席{len(players)}")
+    people = by_seat(head.get("players"), ordered=True)
+    players = [p.get("nickname") or f"席{i}" for i, p in enumerate(people)]
 
-    pov_seat = 0
-    acc_id = head.get("accountId") or head.get("account_id")
-    if acc_id is not None:
-        for p in head.get("players") or []:
-            if p.get("accountId") == acc_id or p.get("account_id") == acc_id:
-                pov_seat = int(p.get("seat", 0))
-                break
+    # Seat zero is a useful display fallback, but cannot identify a player
+    # for cross-game review without a unique match in the player list.
+    acc_id = str(head.get("accountId") or head.get("account_id") or "")
+    matches = [seat for seat, p in enumerate(people)
+               if str(p.get("accountId") or p.get("account_id") or "") == acc_id]
+    detected = acc_id.isdecimal() and bool(acc_id.strip("0")) and len(matches) == 1
+    pov_seat = matches[0] if detected else 0
 
-    final_scores = [25000, 25000, 25000, 25000]
-    for fr in head.get("finalResults") or []:
-        s = int(fr.get("seat", 0))
-        if 0 <= s < 4:
-            final_scores[s] = int(fr.get("partPoint1", 25000))
+    results = by_seat(head.get("finalResults") or head.get("final_results"))
+    final = [fr.get("partPoint1", fr.get("part_point1")) for fr in results]
+    final_scores = [int(n) for n in final] if None not in final else None
 
     paishan_list = [
         (a.get("data") or {}).get("paishan", "")
@@ -171,6 +170,7 @@ def _convert_majsoul(data: dict) -> dict:
         if a.get("type") == "RecordNewRound"
     ]
     rounds_out = []
+    reported_end = None
     for rd in data.get("rounds") or []:
         ridx = int(rd.get("index", 0))
         if ridx == 0:
@@ -180,9 +180,13 @@ def _convert_majsoul(data: dict) -> dict:
         ju = int(rd.get("ju", 0))
         ben = int(rd.get("ben", 0))
         liqibang = int(rd.get("liqibang", 0))
-        scores_start = [int(x) for x in (rd.get("scoresStart") or [25000, 25000, 25000, 25000])]
+        scores_start = [int(x) for x in (rd.get("scoresStart") or rd.get("scores_start") or [])]
+        if len(scores_start) != 4:
+            raise ValueError("雀魂牌谱缺少四家开局点数")
         doras_start = [ms_to_mjai(t) for t in (rd.get("dorasStart") or ["1m"])]
         init_hands = [[ms_to_mjai(t) for t in h] for h in (rd.get("initialHands") or [])]
+        if len(init_hands) != 4:
+            raise ValueError("仅支持完整四人雀魂牌谱")
         oya = ju % 4
 
         first_tsumo = None
@@ -212,6 +216,8 @@ def _convert_majsoul(data: dict) -> dict:
         emitted_doras = list(doras_start)
         pending_reach = None
         last_discard_seat = None
+        first_discard = True
+        reported_end = None
         deltas = [0, 0, 0, 0]
         ura_markers: List[str] = []
         hora_info: List[dict] = []
@@ -241,14 +247,13 @@ def _convert_majsoul(data: dict) -> dict:
                 if is_liqi:
                     mjai_evs.append({"type": "reach", "actor": s})
                     pending_reach = s
-                # Some exports never set moqie on the dealer's first discard.
-                # Infer it only if no identical pre-draw tile could have been cut.
-                forced_draw = (last_discard_seat is None and s == oya and tile == first_tsumo
-                               and tile not in tehais[oya])
                 if tile in hands[s]:
                     hands[s].remove(tile)
+                # Mahjong Soul presents the dealer's first discard as tedashi,
+                # including a unique 14th tile. Keep that public signal intact.
                 mjai_evs.append({"type": "dahai", "actor": s, "pai": tile,
-                                 "tsumogiri": bool(d.get("moqie")) or forced_draw})
+                                 "tsumogiri": bool(d.get("moqie")) and not (first_discard and s == oya)})
+                first_discard = False
                 nd = [ms_to_mjai(x) for x in (d.get("doras") or [])]
                 if len(nd) > len(emitted_doras):
                     for dm in nd[len(emitted_doras):]:
@@ -281,6 +286,8 @@ def _convert_majsoul(data: dict) -> dict:
                 s = int(d.get("seat", 0))
                 op = int(d.get("type", 3))
                 tile = ms_to_mjai(d.get("tiles", ""))
+                # Kokushi may rob a closed kan under Mahjong Soul rules.
+                last_discard_seat = s
                 if op == 2:
                     if tile in hands[s]:
                         hands[s].remove(tile)
@@ -288,7 +295,6 @@ def _convert_majsoul(data: dict) -> dict:
                     prev_pon = pon_melds[s].pop(base, None)
                     kakan_consumed = prev_pon if (prev_pon and len(prev_pon) == 3) else [base, base, base]
                     mjai_evs.append({"type": "kakan", "actor": s, "pai": tile, "consumed": kakan_consumed})
-                    last_discard_seat = s
                 else:
                     base = mjai_to_deaka(tile)
                     consumed = []
@@ -303,10 +309,14 @@ def _convert_majsoul(data: dict) -> dict:
             elif et == "RecordHule":
                 ds = d.get("deltaScores") or d.get("delta_scores") or [0, 0, 0, 0]
                 deltas = [int(x) for x in ds]
+                if isinstance(d.get("scores"), list) and len(d["scores"]) == 4:
+                    reported_end = [int(x) for x in d["scores"]]
                 for hu in d.get("hules") or []:
                     w = int(hu.get("seat", 0))
                     zimo = bool(hu.get("zimo"))
-                    target = w if zimo else (last_discard_seat if last_discard_seat is not None else w)
+                    if not zimo and last_discard_seat is None:
+                        raise ValueError("雀魂牌谱缺少荣和的放铳座位")
+                    target = w if zimo else last_discard_seat
                     li = [ms_to_mjai(x) for x in (hu.get("liDoras") or hu.get("li_doras") or [])]
                     if li:
                         ura_markers = li
@@ -342,7 +352,6 @@ def _convert_majsoul(data: dict) -> dict:
             "hora_info": hora_info,
             "paishan": ps_str,
             "round_wind": chang,
-            "oya": oya,
             "honba": ben,
             "kyotaku": liqibang,
             "events": mjai_evs,
@@ -350,10 +359,11 @@ def _convert_majsoul(data: dict) -> dict:
 
     return {
         "source": "雀魂",
-        "room": head.get("roomName") or "雀魂四麻",
+        "room": head.get("roomName") or head.get("room_name") or "雀魂四麻",
         "players": players,
         "pov_seat": pov_seat,
-        "final_scores": final_scores,
+        "seat_detected": detected,
+        "final_scores": final_scores if final_scores is not None else reported_end,
         "rounds": rounds_out,
     }
 
@@ -409,8 +419,17 @@ def _convert_tenhou_xml(raw_bytes: bytes) -> dict:
             if nv:
                 players[i] = urllib.parse.unquote(nv)
 
+    go = root.find("GO")
+    room = "天凤四麻"
+    if go is not None and "type" in go.attrib:
+        # Tenhou GO.type bit 3 denotes East-South, not East only.
+        # https://blog.kobalab.net/entry/20170225/1488036549
+        game_type = int(go.attrib["type"])
+        if game_type & 0x10:
+            raise ValueError("只支持四人麻将牌谱")
+        room += " · 半庄" if game_type & 0x08 else " · 东风"
     rounds_out = []
-    final_scores = [25000, 25000, 25000, 25000]
+    final_scores = None
     cur_rd = None
     ridx = 0
     last_draw_id = [None, None, None, None]
@@ -524,13 +543,9 @@ def _convert_tenhou_xml(raw_bytes: bytes) -> dict:
         cur_rd["events"].append({"type": "end_kyoku"})
         rounds_out.append(cur_rd)
 
-    if final_scores == [25000, 25000, 25000, 25000] and rounds_out:
-        last_r = rounds_out[-1]
-        final_scores = [last_r["scores_start"][i] + last_r["deltas"][i] for i in range(4)]
-
     return {
         "source": "天凤",
-        "room": "天凤四麻",
+        "room": room,
         "players": players,
         "pov_seat": 0,
         "final_scores": final_scores,
@@ -693,6 +708,15 @@ def _tenhou_actions(entry: list, oya: int, doras: list, result: list) -> list:
     return actions
 
 
+def _length_label(text: str) -> str:
+    text = re.sub(r"[\s·・]", "", str(text)).replace("東", "东").replace("風", "风")
+    if re.search(r"半[庄荘]|东南|四[人麻]南|南[喰食赤]|の間南|之间南|^南$", text):
+        return "半庄"
+    if re.search(r"东风|四[人麻]东|东[喰食赤]|の間东|之间东|^东$", text):
+        return "东风"
+    return ""
+
+
 def _convert_tenhou_json(data: dict) -> dict:
     players = data.get("name")
     log = data.get("log")
@@ -700,14 +724,29 @@ def _convert_tenhou_json(data: dict) -> dict:
         raise ValueError("只支持四人麻将牌谱")
     if not isinstance(log, list) or not 1 <= len(log) <= 100:
         raise ValueError("牌谱缺少有效的小局")
+    rule = data.get("rule")
+    disp = str(rule.get("disp", "") if isinstance(rule, dict) else rule or "")
+    room_name = next((cn + "之间" for cn, jp in (("王座", "王座"), ("玉", "玉"), ("金", "金"),
+                         ("银", "銀"), ("铜", "銅")) if jp + "の間" in disp or cn + "之间" in disp), "")
     origin = data.get("dojo_majsoul")
-    is_majsoul = isinstance(origin, dict)
-    pov = int(origin.get("seat", 0)) if is_majsoul else 0
+    tenhou = data.get("dojo_tenhou")
+    if isinstance(tenhou, dict) and isinstance(origin, dict):
+        raise ValueError("牌谱同时指定了两种来源")
+    is_majsoul = not isinstance(tenhou, dict) and (
+        isinstance(origin, dict) or bool(room_name or data.get("_ms_uuid")))
+    if not isinstance(origin, dict):
+        origin = tenhou if isinstance(tenhou, dict) else {}
+    pov = int(origin.get("seat", data.get("_target_actor") or 0))
     if pov not in range(4):
         raise ValueError("牌谱视角无效")
-    title_arr = data.get("title") or []
-    room = (str(origin.get("room") or "雀魂四麻") if is_majsoul
-            else str(title_arr[0]) if title_arr else "天凤四麻")
+    title = data.get("title") or ""
+    if isinstance(title, list):
+        title = title[0] if title else ""
+    room = (str(origin.get("room") or room_name or "雀魂四麻") if is_majsoul
+            else str(origin.get("room") or title or "天凤四麻"))
+    length = _length_label(disp)
+    if length and not _length_label(room):
+        room += " · " + length
 
     rounds_out = []
     for ridx, entry in enumerate(log, 1):
@@ -740,6 +779,10 @@ def _convert_tenhou_json(data: dict) -> dict:
             "tehais": tehais,
         }]
         mjai_evs.extend(_tenhou_actions(entry, oya, doras, result))
+        if is_majsoul:
+            first = next((e for e in mjai_evs if e["type"] == "dahai"), None)
+            if first is not None and first["actor"] == oya:
+                first["tsumogiri"] = False
 
         deltas = [0, 0, 0, 0]
         hora_info = []
@@ -764,14 +807,6 @@ def _convert_tenhou_json(data: dict) -> dict:
             mjai_evs.append({"type": "ryukyoku", "deltas": deltas})
 
         mjai_evs.append({"type": "end_kyoku"})
-        # Tenhou ending deltas apply after the reach payments in the event stream.
-        # Do not count a deposit twice in exports already reporting net changes.
-        deposits = [ev["actor"] for ev in mjai_evs if ev["type"] == "reach_accepted"]
-        pot_return = 1000 * (liqibang + len(deposits)) if hora_info else 0
-        if deposits and sum(deltas) == pot_return:
-            for seat in deposits:
-                deltas[seat] -= 1000
-        final_scores = [scores_start[i] + deltas[i] for i in range(4)]
         rounds_out.append({
             "idx": ridx,
             "label": round_label(chang, ju, ben),
@@ -791,6 +826,7 @@ def _convert_tenhou_json(data: dict) -> dict:
     # Tenhou exports can express raw points in hundreds. Mahjong Soul uses
     # full points and includes the final riichi-stick settlement in sc.
     sc = data.get("sc")
+    final_scores = None
     if isinstance(sc, list) and len(sc) == 8:
         points = [int(sc[i]) for i in range(0, 8, 2)]
         unit = 100 if 0 < sum(points) < 2000 else 1
@@ -798,6 +834,7 @@ def _convert_tenhou_json(data: dict) -> dict:
     return {
         "source": "雀魂" if is_majsoul else "天凤",
         "room": room,
+        "game_mode": "4p-red-east" if (length or _length_label(room)) == "东风" else "4p-red-half",
         "players": players,
         "pov_seat": pov,
         "final_scores": final_scores,
@@ -818,6 +855,13 @@ def _convert_dojo_mjai(data: dict) -> dict:
         chang = int(rd.get("chang", {"E": 0, "S": 1, "W": 2, "N": 3}.get(sk.get("bakaze", "E"), 0)))
         ju = int(rd.get("ju", int(sk.get("kyoku", 1)) - 1))
         ben = int(rd.get("ben", int(sk.get("honba", 0))))
+        deltas = rd.get("deltas")
+        if deltas is None:
+            # Older saves may carry each transfer only on the MJAI result.
+            deltas = [0] * 4
+            for event in evs:
+                if event.get("type") in ("hora", "ryukyoku") and event.get("deltas"):
+                    deltas = [a + int(b) for a, b in zip(deltas, event["deltas"], strict=True)]
         rounds_out.append({
             "idx": int(rd.get("idx", i)),
             "label": str(rd.get("label") or round_label(chang, ju, ben)),
@@ -826,19 +870,19 @@ def _convert_dojo_mjai(data: dict) -> dict:
             "ben": ben,
             "liqibang": int(rd.get("liqibang", int(sk.get("kyotaku", 0)))),
             "oya": int(rd.get("oya", int(sk.get("oya", 0)))),
-            "scores_start": [int(x) for x in (rd.get("scores_start") or sk.get("scores") or [25000] * 4)],
+            "scores_start": [int(x) for x in (rd.get("scores_start") or sk.get("scores") or [])],
             "dora_markers": list(rd.get("dora_markers") or ([sk["dora_marker"]] if sk.get("dora_marker") else [])),
             "ura_markers": list(rd.get("ura_markers") or []),
-            "deltas": [int(x) for x in (rd.get("deltas") or [0, 0, 0, 0])],
+            "deltas": [int(x) for x in deltas],
             "hora_info": list(rd.get("hora_info") or []),
             "events": evs,
         })
-    final_scores = [int(x) for x in (data.get("final_scores") or [25000, 25000, 25000, 25000])]
-    if len(final_scores) < 4:
-        final_scores = (final_scores + [25000] * 4)[:4]
+    final_scores = [int(x) for x in data["final_scores"]] if data.get("final_scores") else None
     return {
-        "source": str(data.get("source") or "道场"),
+        "source": "dojo",
         "room": str(data.get("room") or "道场实战"),
+        "ruleset": "mjsoul" if data.get("ruleset") == "mjsoul" else "tenhou",
+        "game_mode": data.get("game_mode"),
         "players": players[:4],
         "pov_seat": int(data.get("pov_seat", 0)) % 4,
         "final_scores": final_scores,
@@ -847,28 +891,45 @@ def _convert_dojo_mjai(data: dict) -> dict:
 
 
 def load_paipu_bytes(raw_bytes: bytes) -> dict:
+    if raw_bytes[:2] == b"\x1f\x8b":
+        raw_bytes = gzip.decompress(raw_bytes)
+    raw_bytes = raw_bytes.removeprefix(b"\xef\xbb\xbf")
     fmt = detect_paipu_format(raw_bytes)
     if fmt == "dojo_mjai":
-        return _convert_dojo_mjai(json.loads(raw_bytes.decode("utf-8")))
-    if fmt == "majsoul":
-        return _convert_majsoul(json.loads(raw_bytes.decode("utf-8")))
-    if fmt == "tenhou_json":
-        return _convert_tenhou_json(json.loads(raw_bytes.decode("utf-8")))
-    if fmt == "tenhou_xml":
-        return _convert_tenhou_xml(raw_bytes)
-    raise ValueError("不支持的牌谱格式（支持雀魂 JSON / 天凤 JSON / 天凤 .mjlog/.xml / 道场 MJAI）")
+        game = _convert_dojo_mjai(json.loads(raw_bytes))
+    elif fmt == "majsoul":
+        game = _convert_majsoul(json.loads(raw_bytes))
+    elif fmt == "tenhou_json":
+        game = _convert_tenhou_json(json.loads(raw_bytes))
+    elif fmt == "tenhou_xml":
+        game = _convert_tenhou_xml(raw_bytes)
+    else:
+        raise ValueError("不支持的牌谱格式（支持雀魂 JSON / 天凤 JSON / 天凤 .mjlog/.xml / 道场 MJAI）")
+    game.setdefault("ruleset", "mjsoul" if game["source"] == "雀魂" else "tenhou")
+    if game.get("game_mode") not in ("4p-red-east", "4p-red-half"):
+        game["game_mode"] = "4p-red-east" if _length_label(game["room"]) == "东风" else "4p-red-half"
+    # Keep incomplete event streams available for position reconstruction.
+    # Reporting a final placement for them requires a known settlement.
+    if game["rounds"] and game["final_scores"] is None and not any(
+            e["type"] in ("hora", "ryukyoku") for e in game["rounds"][-1]["events"]):
+        return game
+    return normalize_scores(game)
 
 
 # =====================================================================
 # 3. Epsilon-Prism v760 Evaluation + Exact 魂天道场 Play Score & Luck Score
 # =====================================================================
 def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismModel] = None) -> dict:
+    if game.get("ledger_version") != LEDGER_VERSION:
+        normalize_scores(game)
     if model is None:
         model = PrismModel.get()
     pov = game["pov_seat"] if seat is None else int(seat) % 4
 
     round_reports = []
     total = DecisionStats()
+    by_kind = {}
+    by_topic = {}
     tot_wins = 0
     tot_deal_ins = 0
     score_curve = []
@@ -876,6 +937,7 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
     for rd in game["rounds"]:
         evs = rd["events"]
         state = PlayerView(pov, quick_eval=False)
+        table = PublicTable(pov, game.get("game_mode"))
         state.update(json.dumps({"type": "start_game", "id": pov}))
 
         turn = 0
@@ -891,9 +953,13 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             view.events = state.events.copy()
             view.events.extend(json.dumps(m) for m in markers if m["type"] == "dora")
             positions.append((view, pov, "konten"))
-            moves.append((actual_idx, max(1, turn), kind, event_index, move))
+            # Freeze only public flags now. The hand may be over when the
+            # batch of legal options comes back from Prism.
+            moves.append((actual_idx, max(1, turn), kind, event_index, move,
+                          table.pressure, table.avoid_four))
 
         for idx_e, ev in enumerate(evs):
+            table.observe(ev)
             et = ev["type"]
             actor = ev.get("actor", -1)
             ev_json = json.dumps(ev, separators=(",", ":"))
@@ -906,10 +972,10 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
                 if idx_e + 1 < len(evs):
                     nxt = evs[idx_e + 1]
                     if nxt["type"] == "dahai" and nxt["actor"] == pov:
-                        record(100 + mjai_to_idx37(nxt["pai"]), "reach", idx_e)
+                        record(100 + mjai_to_idx37(nxt["pai"]), "reach", idx_e, nxt)
             elif et == "dahai" and actor == pov:
                 if not state._declaring:
-                    record(mjai_to_idx37(ev["pai"]), "dahai", idx_e)
+                    record(mjai_to_idx37(ev["pai"]), "dahai", idx_e, ev)
             elif et in ("dahai", "kakan", "ankan") and actor != pov:
                 state.update_events([ev_json], encode_last=True)
                 # Include possible chankan even when the discard-only native
@@ -922,7 +988,9 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
                     k = idx_e + 1
                     while k < len(evs) and evs[k]["type"] in ("dora", "reach_accepted"):
                         k += 1
-                    markers = evs[idx_e + 1:k]
+                    # A delayed marker accompanies the discard for everyone
+                    # responding to it. A kan itself can first be robbed.
+                    markers = evs[idx_e + 1:k] if et == "dahai" else ()
                     nxt = None
                     if k < len(evs):
                         nxt = evs[k]
@@ -966,18 +1034,29 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             state.update(ev_json)
 
         stats = DecisionStats()
-        for result, (actual, at_turn, kind, event_index, move) in zip(
+        for result, (actual, at_turn, kind, event_index, move, pressure, avoid_four) in zip(
             model.evaluate_batch(positions), moves, strict=True
         ):
             decision = _grade_decision(result, actual, at_turn, kind, move)
             if decision:
-                decision.update(ev_idx=event_index, round_idx=rd["idx"])
+                category = "pass" if actual == 45 else kind
+                topic = decision_topic(result["candidates"], pressure)
+                decision.update(ev_idx=event_index, round_idx=rd["idx"], kind=category,
+                                topic=topic, avoid_four=avoid_four)
+                if kind in ("reach", "dahai") and isinstance(move.get("tsumogiri"), bool):
+                    decision["actual_tsumogiri"] = move["tsumogiri"]
                 decs.append(decision)
                 stats.add(decision)
                 total.add(decision)
+                if category not in by_kind:
+                    by_kind[category] = DecisionStats()
+                by_kind[category].add(decision)
+                if topic not in by_topic:
+                    by_topic[topic] = DecisionStats()
+                by_topic[topic].add(decision)
         bads = [d for d in decs if d["is_bad"]]
 
-        # Unified 5-dimension Process Luck Score v2 (shared with server.py)
+        # Keep the cost of our own riichi out of an opponent's tsumo payment.
         hora_info = rd["hora_info"]
         winners_set = {h["actor"] for h in hora_info}
         ron_losers = {h["target"] for h in hora_info if h["actor"] != h["target"]}
@@ -986,7 +1065,7 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             tot_wins += 1
         elif pov in ron_losers:
             tot_deal_ins += 1
-        lk = compute_kyoku_luck(evs, pov, hora_info, rd["deltas"], rd["ura_markers"])
+        lk = compute_kyoku_luck(evs, pov, hora_info, rd["settlement_deltas"], rd["ura_markers"])
         luck_sc = lk["score"]
         score_curve.append(rd["scores_start"][pov])
 
@@ -995,6 +1074,7 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
             "label": rd["label"],
             "score_start": rd["scores_start"][pov],
             "delta": delta,
+            "settlement_delta": rd["settlement_deltas"][pov],
             "play_score": stats.score,
             **stats.report(),
             "luck_score": luck_sc,
@@ -1017,6 +1097,12 @@ def evaluate_game(game: dict, seat: Optional[int] = None, model: Optional[PrismM
     return {
         "model_tag": model.tag,
         "score_version": SCORE_VERSION,
+        "ledger_version": LEDGER_VERSION,
+        "game_mode": game.get("game_mode", "4p-red-half"),
+        "ruleset": game.get("ruleset", "tenhou"),
+        "by_kind": {kind: {"overall_play": row.score, **row.report()} for kind, row in by_kind.items()},
+        "by_topic": {topic: {"overall_play": row.score, "bad_count": row.bad, **row.report()}
+                     for topic, row in by_topic.items()},
         "source": game["source"],
         "room": game["room"],
         "pov_seat": pov,
@@ -1052,6 +1138,8 @@ def evaluate_all_seats(raw_or_game, model: Optional[PrismModel] = None) -> dict:
             "rank": rep["pov_rank"],
             "score": rep["pov_score"],
             "overall_play": rep["overall_play"],
+            "by_kind": rep["by_kind"],
+            "by_topic": rep["by_topic"],
             "macro_bonus": rep["macro_bonus"],
             "macro_tag": rep["macro_tag"],
             "overall_luck": rep["overall_luck"],
@@ -1066,9 +1154,13 @@ def evaluate_all_seats(raw_or_game, model: Optional[PrismModel] = None) -> dict:
     return {
         "model_tag": model.tag,
         "score_version": SCORE_VERSION,
+        "ledger_version": LEDGER_VERSION,
+        "game_mode": game.get("game_mode", "4p-red-half"),
+        "ruleset": game.get("ruleset", "tenhou"),
         "source": game["source"],
         "room": game["room"],
         "pov_seat": game["pov_seat"],
+        **({"seat_detected": game["seat_detected"]} if "seat_detected" in game else {}),
         "num_rounds": len(game["rounds"]),
         "seats": seats_out,
     }

@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>魂天道场 · Prism | Epsilon-Prism v760</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2026%2030%22%20fill%3D%22none%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22b%22%20x1%3D%2213%22%20y1%3D%221%22%20x2%3D%2213%22%20y2%3D%2227%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%231c5240%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%230b241c%22%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%2213%22%20y1%3D%223%22%20x2%3D%2213%22%20y2%3D%2225%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23fff3be%22%2F%3E%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%23f5c542%22%2F%3E%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23c98b18%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20x%3D%221.5%22%20y%3D%223.5%22%20width%3D%2223%22%20height%3D%2225.5%22%20rx%3D%225%22%20fill%3D%22%239e6d12%22%2F%3E%3Crect%20x%3D%221.5%22%20y%3D%221%22%20width%3D%2223%22%20height%3D%2225.5%22%20rx%3D%225%22%20fill%3D%22url(%23b)%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%221.3%22%2F%3E%3Crect%20x%3D%224%22%20y%3D%223.5%22%20width%3D%2218%22%20height%3D%2220.5%22%20rx%3D%223%22%20stroke%3D%22%23f5c542%22%20stroke-opacity%3D%220.28%22%20stroke-width%3D%220.8%22%2F%3E%3Cpath%20d%3D%22M7.5%208.2H18.5M8.7%2013.8H17.3M6.8%2019.6H19.2M13%208.2V19.6%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%222.1%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E" />
-<link rel="stylesheet" href="/static/css/panel.css?v=4.5.0" />
-<link rel="stylesheet" href="/static/css/table.css?v=4.5.0" />
-<link rel="stylesheet" href="/static/css/decision.css?v=4.5.0" />
-<link rel="stylesheet" href="/static/css/placement.css?v=4.5.0" />
+<link rel="stylesheet" href="/static/css/panel.css?v=4.7.1" />
+<link rel="stylesheet" href="/static/css/table.css?v=4.7.1" />
+<link rel="stylesheet" href="/static/css/decision.css?v=4.7.1" />
+<link rel="stylesheet" href="/static/css/placement.css?v=4.7.1" />
+<link rel="stylesheet" href="/static/css/study.css?v=4.7.1" />
 </head>
 <body>
 
-<input type="file" id="jsonFileInput" accept=".json,.html,.htm,application/json,text/html" style="display:none;" onchange="handleImportJson(event)" />
+<input type="file" id="jsonFileInput" accept=".json,.html,.htm,.xml,.mjlog,.gz,application/json,text/html" style="display:none;" onchange="handleImportJson(event)" />
 <div id="toastMsg" class="toast"></div>
 <div id="dropOverlay" class="drop-overlay">松开鼠标导入牌谱或检讨报告</div>
 
@@ -49,7 +50,7 @@
           </svg>
           <div class="brand-text">
             <span class="brand-title">魂天道场 · Prism</span>
-            <span class="brand-credit"><span id="brandVer">v4.5.0</span> · 原作 iqichen</span>
+            <span class="brand-credit"><span id="brandVer">v4.7.1</span> · 原作 iqichen</span>
           </div>
         </a>
         <div class="mode-seg" id="modeSeg" data-idx="0">
@@ -226,6 +227,7 @@
           <span>在检讨站提交同一局，再粘贴生成的报告链接。也可用「导入」选择文件。</span>
         </div>
       </div>
+      <section id="studyPanel" aria-label="跨牌谱个人复习" hidden></section>
       <div class="pl-list" id="paipuLibList"></div>
       <div class="dock-fab" id="fabPaipu" style="display:none;">
         <button class="fab-ghost" onclick="exportCurrentJson()" title="导出当前局面 JSON 文件">导出</button>
@@ -242,14 +244,17 @@
   <div class="modal" id="modalContent"></div>
 </div>
 
-<script src="/static/js/table.js?v=4.5.0"></script>
-<script src="/static/js/decision.js?v=4.5.0"></script>
-<script src="/static/js/rank_points.js?v=4.5.0"></script>
-<script src="/static/js/placement.js?v=4.5.0"></script>
-<script src="/static/js/rank_panel.js?v=4.5.0"></script>
-<script src="/static/js/play.js?v=4.5.0"></script>
-<script src="/static/js/puzzle.js?v=4.5.0"></script>
-<script src="/static/js/paipu_lib.js?v=4.5.0"></script>
-<script src="/static/js/app.js?v=4.5.0"></script>
+<script src="/static/js/table.js?v=4.7.1"></script>
+<script src="/static/js/decision.js?v=4.7.1"></script>
+<script src="/static/js/rank_points.js?v=4.7.1"></script>
+<script src="/static/js/placement.js?v=4.7.1"></script>
+<script src="/static/js/match_study.js?v=4.7.1"></script>
+<script src="/static/js/rank_panel.js?v=4.7.1"></script>
+<script src="/static/js/play.js?v=4.7.1"></script>
+<script src="/static/js/puzzle.js?v=4.7.1"></script>
+<script src="/static/js/paipu_lib.js?v=4.7.1"></script>
+<script src="/static/js/study_plan.js?v=4.7.1"></script>
+<script src="/static/js/study.js?v=4.7.1"></script>
+<script src="/static/js/app.js?v=4.7.1"></script>
 </body>
 </html>

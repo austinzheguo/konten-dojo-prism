@@ -254,6 +254,10 @@ const decisionReview = (() => {
       return;
     }
     if (mounted === pz) return;
+    if (pz._imported && pz.match_results && !selections.has(pz)) {
+      const last=Object.values(pz.match_results).at(-1);
+      if (last) selections.set(pz,last.second.action_idx);
+    }
     const view = compare(pz, pick, selections.get(pz));
     if (!view) return render(null);
     mounted = pz;

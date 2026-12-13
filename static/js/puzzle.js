@@ -7,16 +7,31 @@ let pzRevealed = false;
 let pzShowHiddenHands = false;
 let pzLoading = false;
 let pzLoadGeneration = 0;
+// Resolving a saved entry can take a second request before its puzzle job
+// exists. Reserve the selection now, without blocking another library click.
+let pzSavedOpen = null;
+function beginSavedPuzzleOpen() {
+  pzSavedOpen = { generation:pzLoadGeneration };
+  return pzSavedOpen;
+}
+function savedPuzzleOpenCurrent(token) {
+  return !!token && token === pzSavedOpen && token.generation === pzLoadGeneration;
+}
+function invalidateSavedPuzzleOpen() {
+  pzSavedOpen = null;
+}
+
 const PZ_HISTORY_MAX = 20;
 let pzHistory = [];
 let pzHistIdx = -1;
 // Older model and v1 practice records remain in their original storage keys.
 const PZ_STATS_KEY = "konten_dojo_prism_v760_pz_stats_v2";
+const PZ_WIN_STATS_KEY = PZ_STATS_KEY + "_win";
 const PRACTICE_WINDOW_SIZE = 50;
 
-function loadPuzzleHistory() {
+function loadPuzzleHistory(key = PZ_STATS_KEY) {
   try {
-    const saved = JSON.parse(localStorage.getItem(PZ_STATS_KEY) || "null");
+    const saved = JSON.parse(localStorage.getItem(key) || "null");
     if (saved?.score_version !== PRISM_SCORE_VERSION || !Array.isArray(saved.history)) return [];
     return saved.history.filter(r => Number.isFinite(r?.qLoss) && r.qLoss >= 0
       && (r.modeN === 0 || r.modeN >= 4)).slice(-PRACTICE_WINDOW_SIZE);
@@ -27,15 +42,20 @@ function loadPuzzleHistory() {
 }
 
 let puzzlePractice = loadPuzzleHistory();
+let winPractice = loadPuzzleHistory(PZ_WIN_STATS_KEY);
 
 function resetPuzzleStats() {
-  if (puzzlePractice.length === 0) {
+  if (!puzzlePractice.length && !winPractice.length) {
     showToast("当前暂无计分记录");
     return;
   }
-  if (!confirm("确定重置当前算法的何切练习统计吗？旧版记录会保留。")) return;
+  if (!confirm("确定重置当前算法的何切练习与和牌取舍统计吗？旧版记录会保留。")) return;
   puzzlePractice = [];
-  try { localStorage.removeItem(PZ_STATS_KEY); } catch (e) {}
+  winPractice = [];
+  try {
+    localStorage.removeItem(PZ_STATS_KEY);
+    localStorage.removeItem(PZ_WIN_STATS_KEY);
+  } catch (e) {}
   renderPuzzleStats();
   showToast("已重置何切练习统计");
 }
@@ -76,25 +96,25 @@ function togglePuzzleHiddenHands() {
   pzShowHiddenHands = !pzShowHiddenHands;
   if (pzShowHiddenHands && !pzRevealed && !pzData.assisted) {
     pzData.assisted = true;
-    showToast("答题前查看了暗牌，本题不计入何切练习分");
+    if(pzData._study) ReviewDesk.answer(pzData);
+    showToast(pzData._study?"本题记为辅助，明天再练":"答题前查看了暗牌，本题不计入何切练习分");
   }
   renderPuzzle();
 }
 
 function setPuzzleStage(st) {
-  if (pzLoading) {
+  if (pzLoading || (msJob && exitMajsoulQueue(true)===false)) {
     document.getElementById("pzScenarioSel").value = pzStage;
     return;
   }
   pzStage = st;
   const sel = document.getElementById("pzScenarioSel");
   if (sel && sel.value !== st) sel.value = st;
-  if (msJob) exitMajsoulQueue(true);
   loadPuzzle(true);
 }
 
 function setPuzzleChoices(n) {
-  if (pzLoading) {
+  if (pzLoading || msJob?.study) {
     document.getElementById("pzChoiceSel").value = String(pzNumChoices);
     return;
   }
@@ -128,6 +148,7 @@ function stopPuzzlePoll() {
 }
 
 function stopDeepRolloutPoll(cancelServer = false) {
+  if (typeof MatchStudy !== "undefined") MatchStudy.cancel();
   pzDeepRequest++;
   if (pzDeepPollTimer !== null) {
     clearTimeout(pzDeepPollTimer);
@@ -223,6 +244,10 @@ function currentPerspective(pz) {
 }
 
 async function triggerDeepRollout(perspective = null) {
+  if (typeof MatchStudy !== "undefined" && MatchStudy.running(pzData)) {
+    showToast("终局推演进行中，可在「终局推演」中停止。");
+    return;
+  }
   if (pzLoading || !pzData || !pzRevealed) return;
   if (pzDeepJobId !== null || pzData.deep_status === "computing") {
     stopDeepRolloutPoll(true);
@@ -358,10 +383,10 @@ function syncCurrentPuzzleHistory() {
 
 function pushPuzzleToHistory(job = null, itemIndex = 0) {
   if (!pzData) return;
-  if (pzHistIdx < pzHistory.length - 1) {
+  if (!job?.study && pzHistIdx < pzHistory.length - 1) {
     pzHistory = pzHistory.slice(0, pzHistIdx + 1);
   }
-  pzHistory.push({
+  const entry = {
     data: pzData,
     job, itemIndex,
     stage: pzStage,
@@ -369,7 +394,16 @@ function pushPuzzleToHistory(job = null, itemIndex = 0) {
     bestPick: pzBestPick,
     worstPick: pzWorstPick,
     revealed: pzRevealed,
-  });
+  };
+  // A skipped question can load later. Inserting it must not discard
+  // answers or pending tickets for the rest of this fixed review deck.
+  const before = job?.study ? pzHistory.findIndex(e=>e.itemIndex>itemIndex) : -1;
+  if(before>=0){
+    pzHistory.splice(before,0,entry);
+    pzHistIdx=before;
+    return;
+  }
+  pzHistory.push(entry);
   if (pzHistory.length > PZ_HISTORY_MAX) {
     pzHistory.shift();
   }
@@ -380,7 +414,7 @@ function syncPuzzleNavigation() {
   const next = document.getElementById("genPuzzleBtn");
   if (next && !pzLoading) {
     next.disabled = false;
-    next.textContent = msJob && msJobIdx + 1 < msJob.items.length ? "下一错题 →" : "下一题 →";
+    next.textContent = msJob?.study && msJobIdx+1===msJob.items.length ? "本轮小结" : msJob && msJobIdx + 1 < msJob.items.length ? "下一错题 →" : "下一题 →";
   }
   const prev = document.getElementById("prevPzBtn");
   if (prev) prev.disabled = pzLoading || pzHistIdx <= 0;
@@ -390,6 +424,7 @@ function restorePuzzleContext(entry) {
   if (!entry) return;
   msJob = entry.job;
   msJobIdx = entry.itemIndex;
+  if(msJob?.study)msJob.loadError=null;
   pzStage = entry.stage;
   pzNumChoices = entry.choices;
   document.getElementById("pzScenarioSel").value = pzStage;
@@ -399,6 +434,7 @@ function restorePuzzleContext(entry) {
 
 function restorePuzzleFromHistory(idx) {
   if (idx < 0 || idx >= pzHistory.length) return;
+  invalidateSavedPuzzleOpen();
   stopPuzzlePoll();
   stopDeepRolloutPoll(true);
   pzHistIdx = idx;
@@ -439,7 +475,7 @@ function clearPuzzleAnswers() {
 async function loadPuzzle(forceNew = false) {
   if (pzLoading) return;
   syncCurrentPuzzleHistory();
-  if (!forceNew && pzHistIdx >= 0 && pzHistIdx < pzHistory.length - 1) {
+  if (!forceNew && !msJob?.study && pzHistIdx >= 0 && pzHistIdx < pzHistory.length - 1) {
     restorePuzzleFromHistory(pzHistIdx + 1);
     return;
   }
@@ -448,6 +484,7 @@ async function loadPuzzle(forceNew = false) {
       await loadMajsoulMistakeItem(msJobIdx + 1);
       return;
     }
+    if(msJob.study)return ReviewDesk.finish(msJob);
     showToast("本场雀魂错题已全部完成，已切回常规何切");
     exitMajsoulQueue(true);
   }
@@ -517,11 +554,58 @@ function togglePuzzleStatsPop() {
   toggleDockPopover("pzStatsPop");
 }
 
+// Grade only actions the user could actually select. A single-choice
+// preview can omit entirely legal discards that are offered in free mode.
+function practiceProfile(question, choices) {
+  const types = new Set(choices.map(o => o.mjai_type));
+  const board = question.board || {};
+  const pressure = board.riichi_declared?.slice(1).some(Boolean) ||
+    board.melds?.slice(1).some(ms => ms.filter(m => m.type !== "ankan").length >= 2);
+  const topic = types.has("hora") ? "win" : types.has("reach") ? "riichi" :
+    types.has("none") ? "call" : pressure ? "pressure" : "discard";
+  const qs = choices.map(o => o.q);
+  if (qs.length < 2 || !qs.every(Number.isFinite)) return null;
+  const best = Math.max(...qs);
+  const good = qs.filter(q => best - q < Q_BEST_MAX).length;
+  return {
+    topic, multiple:good > 1, hasBad:best - Math.min(...qs) >= Q_BAD_MIN,
+    allGood:good === choices.length,
+  };
+}
+
+function practiceBreakdown(history, open) {
+  // Records saved before the split still belong in the overall score. Do
+  // not infer which choices were shown from the selected answer's loss.
+  const rows = history.filter(r => typeof r.multiple === "boolean" && typeof r.hasBad === "boolean");
+  if (!rows.length) return "";
+  const line = (name, filter) => {
+    const s = summarizePractice(rows.filter(filter));
+    if (!s.count) return "";
+    return `<tr><th scope="row">${name}</th><td>${s.count}</td>
+      <td>${formatPracticeScore(s.score)}</td><td>${formatPracticeRate(100*s.goodCount/s.count)}</td>
+      <td>${formatPracticeRate(100*s.badCount/s.count)}</td></tr>`;
+  };
+  const categories = [["discard","常规切牌"],["pressure","受压切牌"],["call","鸣牌取舍"],
+    ["riichi","立直判断"]];
+  return `<section class="rk-panel"><details class="rk-main" id="pzBreakdown"${open?" open":""}>
+    <summary><b>按决策与选项分组</b><strong>${rows.length} 题</strong></summary>
+    <div class="rk-body"><table><thead><tr><th>决策类型</th><th>题数</th><th>操作分</th>
+      <th>妙手率</th><th>恶手率</th></tr></thead>
+      <tbody>${categories.map(([k,name]) => line(name,r=>r.topic===k)).join("")}</tbody>
+      <tbody class="rk-target">${line("唯一妙手", r=>!r.multiple)}${line("多种妙手", r=>r.multiple)}</tbody>
+      <tbody>${line("含恶手选项", r=>r.hasBad)}${line("无恶手选项", r=>!r.hasBad)}</tbody>
+      <tbody class="rk-target">${line("四选一", r=>r.modeN===4)}${line("自由切", r=>r.modeN===0)}</tbody>
+    </table><small>同一题分别按决策、妙手数量、是否有恶手选项与题型统计。受压指他家立直或两组以上明副露。
+      ${rows.length < history.length ? "旧题缺少分组信息，仍保留在总分中。" : ""}比较进步时，请看同类题和样本量。</small>
+    </div></details></section>`;
+}
+
 function renderPuzzleStats() {
   const summary = summarizePractice(puzzlePractice);
+  const wins = summarizePractice(winPractice);
   const recent10 = puzzlePractice.slice(-10).map(r => verdictFromQLoss(r.qLoss));
   renderRecentPipsPill("pzStatsPill", recent10, (ok, len) =>
-    `练习分 ${formatPracticeScore(summary.score)} · 近 ${len} 道计分题妙手 ${ok} 题 · 点击查看详情`
+    `练习分 ${formatPracticeScore(summary.score)} · 近 ${len} 道计分题妙手 ${ok} 题 · 和牌取舍另计 ${wins.count} 题 · 点击查看详情`
   );
   const stageLine = (k, shortName) => {
     const stage = puzzlePractice.filter(r => r.stage === k);
@@ -543,8 +627,10 @@ function renderPuzzleStats() {
         + stageLine("defense", "避铳")
         + stageLine("all_last", "南四")
         + stageLine("avoid_four", "避四"),
-      note: `统计最近 ${PRACTICE_WINDOW_SIZE} 道四选一和自由切新题。四选一遇到只有两三种合法动作时仍计分。导入题和答前看过暗牌的题目不计分。右栏为各场景妙手率。`,
-    });
+      note: `常规练习取最近 ${PRACTICE_WINDOW_SIZE} 道四选一与自由切计分题。上表列出各场景的妙手率。导入、全妙手、同局重复、答前看暗牌或接管均不计分。<br>
+        <b>和牌取舍单列</b> · ${wins.count} 题 · 妙手 ${wins.goodCount} 题 · 操作分 ${formatPracticeScore(wins.score)}。<br>
+        和牌与见逃的价值差可能很大，单独统计最近 ${PRACTICE_WINDOW_SIZE} 题。`,
+    }) + practiceBreakdown(puzzlePractice, statsEl.querySelector?.("#pzBreakdown")?.open);
   }
 }
 
@@ -583,7 +669,7 @@ function puzzleMetricControls(mode, legacy) {
     <details class="pz-metric-help"><summary>${hint} 推演说明</summary>
       ${legacy ? "" : "Prism 评价动作的顺位价值。道场按原始价值差 × 200 算出评价差，再换算单手分 = 100 ÷ (1 + 评价差)。按未舍入的差值判定，低于 0.40 算妙手，达到 1.00 算恶手。相对权重只比较列表内的动作。<br>"}
       收支按题面到本局结算的净增减取平均，含立直棒、本场和流局。和与铳分别为和牌、放铳的局数占已结算局数的比例。打点只平均和牌的手牌得点，含一发和里宝，扣除本场与供托。未和牌时显示「—」。<br>
-      实战视角根据公开信息估计未知手牌与牌山，原局手牌固定三家暗牌再洗未知牌山。候选在相同样本中比较，统计只到本局结束，不参与 Prism 评分。展开样本行可查看抽样误差，不包含推演假设带来的偏差。旧存档保留原值。
+      实战视角根据公开信息估计未知手牌与牌山，原局手牌固定三家暗牌再洗未知牌山。候选在相同样本中比较，本页统计只到本局结束。终局推演在「顺位与避四」单独运行，均不参与 Prism 评分。展开样本行可查看抽样误差，不包含推演假设带来的偏差。旧存档保留原值。
     </details>`;
 }
 
@@ -761,7 +847,7 @@ function renderPuzzle() {
   if (pzActBar) {
     const parts = [];
     if (b.riichi_declared && b.riichi_declared[0]) {
-      parts.push(`<span class="pz-riichi-banner"><span class="act-seal riichi">立</span>已宣言立直 — 请选择立直宣言切牌</span>`);
+      parts.push(`<span class="pz-riichi-banner"><span class="act-seal riichi">立</span>${b.pending_riichi === 0 ? "请选择立直宣言切牌" : "已立直"}</span>`);
     }
     if (!pzRevealed) {
       const actSource = freeMode ? freeActionOrder(allPool) : (pzData.options || []);
@@ -823,7 +909,11 @@ function renderPuzzle() {
     if (hintLbl) hintLbl.textContent = "";
     if (deepBtn) deepBtn.style.display = "none";
     if (verdictEl) { verdictEl.className = "verdict-pill"; verdictEl.textContent = ""; }
-    if (freeMode) {
+    if (pzCanWin && pzData.stage === "avoid_four" && !pzData._imported) {
+      const track = pzData.requested_num_choices === 2 ? "热身题" : "单列统计";
+      ansEl.innerHTML = `<div class="pz-keys"><p>和牌取舍 · ${track}</p>
+        先核对点差、和牌对象与供托，再决定是否和牌。考虑见逃时，记得检查振听和余巡。</div>`;
+    } else if (freeMode) {
       ansEl.innerHTML = `<div style="color:#9cc2b4;line-height:1.65;padding:6px 2px;">
         <b style="color:#fde68a;">自由切模式（无选项剧透）</b><br>
         请像真实对局一样，直接点击手牌切牌或点击手牌上方的动作印章（立直 / 吃 / 碰 / 杠 / 跳过）作答。<br>
@@ -848,6 +938,7 @@ function renderPuzzle() {
     const displayList = displayCandidates();
     const samples = rolloutSummary(analysisMap, expectedRollouts, displayList);
     const deepTarget = getDeepRolloutTarget();
+    const matchRunning = typeof MatchStudy !== "undefined" && MatchStudy.running(pzData);
     const isDeepRunning = pzData.deep_status === "computing" || pzData.deep_status === "partial";
     const canDeep = !!(pzData.puzzle_id || (pzData.replay && pzData.replay.seed !== undefined));
     if (hintLbl) {
@@ -859,7 +950,9 @@ function renderPuzzle() {
       }
     }
     if (deepBtn) {
-      if (isDeepRunning) {
+      if (matchRunning) {
+        deepBtn.style.display = "none";
+      } else if (isDeepRunning) {
         deepBtn.style.display = "inline-flex";
         deepBtn.className = "pz-deep-btn fab-deep running";
         deepBtn.textContent = "取消精算";
@@ -874,7 +967,14 @@ function renderPuzzle() {
         deepBtn.style.display = "none";
       }
     }
-    let html = pzData.assisted ? '<div class="ms-origin-note">答题前查看了暗牌，本题不计入何切练习分。</div>' : "";
+    const practiceNote = pzData.assisted ? (pzData._assistedByTakeover ? "答题前已接管该局" :
+      pzData._imported ? "答题前已使用辅助" : "答题前查看了暗牌") :
+      pzData._practiceResult === "allGood" ? "所有可选动作都达到妙手标准" :
+      pzData._practiceResult === "repeat" ? "同局已计分" : "";
+    let html = practiceNote ? `<div class="ms-origin-note">${practiceNote}，本题不计入何切练习分。</div>` : "";
+    if (pzData._practiceResult === "win") {
+      html += '<div class="ms-origin-note">已计入「和牌取舍」独立统计，本题不影响常规练习分。</div>';
+    }
     if (pzData._imported && pzData.imported_prev_choice) {
       const pc = pzData.imported_prev_choice;
       const prevTxt = pc.best
@@ -887,7 +987,7 @@ function renderPuzzle() {
     const mode = legacy && puzzleMetric === "rating" ? "gap" : puzzleMetric;
     const weights = mode === "weight" ? candidateWeights(displayList, legacy) : [];
     html += puzzleMetricControls(mode, legacy);
-    if (analysisMap || canDeep) html += perspectiveControls(canDeep, isDeepRunning);
+    if (analysisMap || canDeep) html += perspectiveControls(canDeep, isDeepRunning || matchRunning);
     if (freeMode && (legacy || typeof decisionReview === "undefined")) {
       const otherGood = allPool.filter(opt => gradeOf(opt).kind === "ok" &&
         !displayList.some(shown => shown.action_idx === opt.action_idx));
@@ -989,7 +1089,11 @@ function renderPuzzle() {
   }
   renderMajsoulQueueBar();
   const takeOverBtn = document.getElementById("takeOverPzBtn");
-  if (takeOverBtn) takeOverBtn.disabled = !(pzData && pzData.replay);
+  if (takeOverBtn) {
+    takeOverBtn.disabled = !(pzData && pzData.replay);
+    takeOverBtn.title = pzData._study && !pzRevealed ? "答前接管会将本题记为辅助，明天再练。" : pzRevealed || pzData._imported || pzData.majsoul_meta
+      ? "进入全局接管本局面手打" : "进入全局接管本局面手打。作答前接管将使本题退出练习计分。";
+  }
   const prevBtn = document.getElementById("prevPzBtn");
   if (prevBtn) prevBtn.disabled = pzLoading || pzHistIdx <= 0;
   syncCurrentPuzzleHistory();
@@ -997,19 +1101,37 @@ function renderPuzzle() {
 
 function recordPuzzleAnswer(qLoss) {
   // Keep warmups, archived questions and repeated imports out of the rolling window.
-  if (!pzData || pzData.assisted || pzData._imported || pzData._legacyScores ||
+  if (!pzData || pzData._practiceResult || pzData.assisted || pzData._imported || pzData._legacyScores ||
       pzData.majsoul_meta || !Number.isFinite(qLoss)) return;
   const free = isFreePuzzle();
   // A four-choice call may have only two legal actions. For older questions
   // without the requested mode, retain the original minimum of four choices.
   const modeN = free ? 0 : (pzData.requested_num_choices ?? pzData.options.length);
   if (!free && (modeN < 4 || pzData.options.length < 2)) return;
-  if (free && (pzData.all_legal || pzData.ranked || []).length < 2) return;
-  puzzlePractice.push({ stage: pzData.stage, modeN, qLoss: Math.max(0, qLoss) });
-  puzzlePractice = puzzlePractice.slice(-PRACTICE_WINDOW_SIZE);
+  const choices = free ? (pzData.all_legal || pzData.ranked || []) : pzData.options;
+  const profile = practiceProfile(pzData, choices);
+  if (!profile) return;
+  if (profile.allGood) {
+    pzData._practiceResult = "allGood";
+    return;
+  }
+  const seed = pzData.replay?.seed;
+  const hand = Number.isSafeInteger(seed) ? seed : null;
+  if (hand !== null && [puzzlePractice, winPractice].some(list => list.some(r=>r.hand===hand))) {
+    pzData._practiceResult = "repeat";
+    return;
+  }
+  const {topic, multiple, hasBad} = profile;
+  // Keep endgame decisions with potentially huge win/pass gaps separate,
+  // with the same score formula and their own rolling sample window.
+  const separate = topic === "win";
+  pzData._practiceResult = separate ? "win" : "scored";
+  const history = separate ? winPractice : puzzlePractice;
+  history.push({ stage: pzData.stage, modeN, qLoss: Math.max(0, qLoss), hand, topic, multiple, hasBad });
+  if (history.length > PRACTICE_WINDOW_SIZE) history.shift();
   try {
-    localStorage.setItem(PZ_STATS_KEY, JSON.stringify({
-      score_version: PRISM_SCORE_VERSION, history: puzzlePractice,
+    localStorage.setItem(separate ? PZ_WIN_STATS_KEY : PZ_STATS_KEY, JSON.stringify({
+      score_version: PRISM_SCORE_VERSION, history,
     }));
   } catch (e) {
     console.warn("Could not save puzzle practice:", e);
@@ -1018,18 +1140,24 @@ function recordPuzzleAnswer(qLoss) {
 }
 
 function answerFreeAction(actionIdx) {
-  if (pzLoading || !pzData || pzRevealed || !isFreePuzzle()) return;
+  if (pzLoading || !pzData || pzRevealed || !isFreePuzzle() || !puzzleBoardActive()) return;
   const pool = pzData.all_legal || pzData.ranked || [];
   const opt = pool.find(o => o.action_idx === actionIdx);
   if (!opt) return;
   pzBestPick = actionIdx;
   pzRevealed = true;
-  recordPuzzleAnswer(computePuzzleQLoss(opt, null));
+  if(pzData._study)ReviewDesk.answer(pzData,opt);
+  else recordPuzzleAnswer(computePuzzleQLoss(opt, null));
   renderPuzzle();
 }
 
+function puzzleBoardActive() {
+  const idx = document.getElementById("modeSeg")?.dataset?.idx;
+  return idx == null || idx === "0";
+}
+
 function answerPuzzle(letter) {
-  if (pzLoading || !pzData || pzRevealed || isFreePuzzle()) return;
+  if (pzLoading || !pzData || pzRevealed || isFreePuzzle() || !puzzleBoardActive()) return;
   const opt = pzData.options.find(o => o.letter === letter);
   if (!opt) return;
 
