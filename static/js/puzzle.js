@@ -6,6 +6,7 @@ let pzWorstPick = null;
 let pzRevealed = false;
 let pzShowHiddenHands = false;
 let pzLoading = false;
+let pzLoadGeneration = 0;
 const PZ_HISTORY_MAX = 20;
 let pzHistory = [];
 let pzHistIdx = -1;
@@ -71,8 +72,12 @@ function resetPuzzlePicks() {
 }
 
 function togglePuzzleHiddenHands() {
-  if (!pzData || !pzData.hidden_hands) return;
+  if (pzLoading || !pzData || !pzData.hidden_hands) return;
   pzShowHiddenHands = !pzShowHiddenHands;
+  if (pzShowHiddenHands && !pzRevealed && !pzData.assisted) {
+    pzData.assisted = true;
+    showToast("答题前查看了暗牌，本题不计入何切练习分");
+  }
   renderPuzzle();
 }
 
@@ -337,23 +342,27 @@ function pollPuzzleAnalysis(puzzleId, attempt = 0) {
 }
 
 function syncCurrentPuzzleHistory() {
-  if (pzHistIdx >= 0 && pzHistIdx < pzHistory.length && pzData) {
-    pzHistory[pzHistIdx] = {
-      data: pzData,
+  const entry = pzHistory[pzHistIdx];
+  // The selectors or queue may already point at an incoming question.
+  if (pzData && entry?.data === pzData) {
+    Object.assign(entry, {
       bestPick: pzBestPick,
       worstPick: pzWorstPick,
       revealed: pzRevealed,
-    };
+    });
   }
 }
 
-function pushPuzzleToHistory() {
+function pushPuzzleToHistory(job = null, itemIndex = 0) {
   if (!pzData) return;
   if (pzHistIdx < pzHistory.length - 1) {
     pzHistory = pzHistory.slice(0, pzHistIdx + 1);
   }
   pzHistory.push({
     data: pzData,
+    job, itemIndex,
+    stage: pzStage,
+    choices: pzNumChoices,
     bestPick: pzBestPick,
     worstPick: pzWorstPick,
     revealed: pzRevealed,
@@ -364,12 +373,34 @@ function pushPuzzleToHistory() {
   pzHistIdx = pzHistory.length - 1;
 }
 
+function syncPuzzleNavigation() {
+  const next = document.getElementById("genPuzzleBtn");
+  if (next && !pzLoading) {
+    next.disabled = false;
+    next.textContent = msJob && msJobIdx + 1 < msJob.items.length ? "下一错题 →" : "下一题 →";
+  }
+  const prev = document.getElementById("prevPzBtn");
+  if (prev) prev.disabled = pzLoading || pzHistIdx <= 0;
+}
+
+function restorePuzzleContext(entry) {
+  if (!entry) return;
+  msJob = entry.job;
+  msJobIdx = entry.itemIndex;
+  pzStage = entry.stage;
+  pzNumChoices = entry.choices;
+  document.getElementById("pzScenarioSel").value = pzStage;
+  document.getElementById("pzChoiceSel").value = String(pzNumChoices);
+  syncPuzzleNavigation();
+}
+
 function restorePuzzleFromHistory(idx) {
   if (idx < 0 || idx >= pzHistory.length) return;
   stopPuzzlePoll();
   stopDeepRolloutPoll(true);
   pzHistIdx = idx;
   const entry = pzHistory[idx];
+  restorePuzzleContext(entry);
   pzData = entry.data;
   pzBestPick = entry.bestPick;
   pzWorstPick = entry.worstPick;
@@ -389,6 +420,11 @@ function prevPuzzle() {
 
 async function loadPuzzle(forceNew = false) {
   if (pzLoading) return;
+  syncCurrentPuzzleHistory();
+  if (!forceNew && pzHistIdx >= 0 && pzHistIdx < pzHistory.length - 1) {
+    restorePuzzleFromHistory(pzHistIdx + 1);
+    return;
+  }
   if (msJob && !forceNew) {
     if (msJobIdx + 1 < msJob.items.length) {
       await loadMajsoulMistakeItem(msJobIdx + 1);
@@ -397,13 +433,9 @@ async function loadPuzzle(forceNew = false) {
     showToast("本场雀魂错题已全部完成，已切回常规何切");
     exitMajsoulQueue(true);
   }
-  syncCurrentPuzzleHistory();
-  if (!forceNew && pzHistIdx >= 0 && pzHistIdx < pzHistory.length - 1) {
-    restorePuzzleFromHistory(pzHistIdx + 1);
-    return;
-  }
   stopPuzzlePoll();
   stopDeepRolloutPoll(true);
+  const generation = ++pzLoadGeneration;
   pzLoading = true;
   const btn = document.getElementById("genPuzzleBtn");
   btn.textContent = "生成中…";
@@ -425,7 +457,9 @@ async function loadPuzzle(forceNew = false) {
       const error = await res.json().catch(() => ({}));
       throw new Error(typeof error.detail === "string" ? error.detail : "生成失败，请点「下一题」重试");
     }
-    pzData = await res.json();
+    const data = await res.json();
+    if (generation !== pzLoadGeneration) return;
+    pzData = data;
     resetPuzzlePicks();
     pushPuzzleToHistory();
     renderPuzzle();
@@ -433,8 +467,10 @@ async function loadPuzzle(forceNew = false) {
       pollPuzzleAnalysis(pzData.puzzle_id);
     }
   } catch (e) {
+    if (generation !== pzLoadGeneration) return;
     console.error(e);
     if (pzData) {
+      restorePuzzleContext(pzHistory[pzHistIdx]);
       renderPuzzle();
       if (["computing","partial"].includes(pzData.analysis_status)) pollPuzzleAnalysis(pzData.puzzle_id);
       showToast(e.message + "。仍显示上一题。");
@@ -442,10 +478,10 @@ async function loadPuzzle(forceNew = false) {
       optsEl.textContent = e.message;
     }
   } finally {
-    pzLoading = false;
-    btn.textContent = "下一题 →";
-    btn.disabled = false;
-    if (prevBtn) prevBtn.disabled = pzHistIdx <= 0;
+    if (generation === pzLoadGeneration) {
+      pzLoading = false;
+      syncPuzzleNavigation();
+    }
   }
 }
 
@@ -487,7 +523,7 @@ function renderPuzzleStats() {
         + stageLine("riichi", "立直")
         + stageLine("defense", "避铳")
         + stageLine("all_last", "南四"),
-      note: `只统计最近 ${PRACTICE_WINDOW_SIZE} 道四选一和自由切新题。右栏为各场景妙手率。`,
+      note: `统计最近 ${PRACTICE_WINDOW_SIZE} 道四选一和自由切新题。四选一遇到只有两三种合法动作时仍计分。导入题和答前看过暗牌的题目不计分。右栏为各场景妙手率。`,
     });
   }
 }
@@ -815,7 +851,7 @@ function renderPuzzle() {
         deepBtn.style.display = "none";
       }
     }
-    let html = "";
+    let html = pzData.assisted ? '<div class="ms-origin-note">答题前查看了暗牌，本题不计入何切练习分。</div>' : "";
     if (pzData._imported && pzData.imported_prev_choice) {
       const pc = pzData.imported_prev_choice;
       const prevTxt = pc.best
@@ -938,10 +974,14 @@ function renderPuzzle() {
 
 function recordPuzzleAnswer(qLoss) {
   // Keep warmups, archived questions and repeated imports out of the rolling window.
-  if (!pzData || pzData._imported || pzData._legacyScores || !Number.isFinite(qLoss)) return;
-  const modeN = isFreePuzzle() ? 0 : pzData.options.length;
-  if (modeN !== 0 && modeN < 4) return;
-  if (modeN === 0 && (pzData.all_legal || pzData.ranked || []).length < 2) return;
+  if (!pzData || pzData.assisted || pzData._imported || pzData._legacyScores ||
+      pzData.majsoul_meta || !Number.isFinite(qLoss)) return;
+  const free = isFreePuzzle();
+  // A four-choice call may have only two legal actions. For older questions
+  // without the requested mode, retain the original minimum of four choices.
+  const modeN = free ? 0 : (pzData.requested_num_choices ?? pzData.options.length);
+  if (!free && (modeN < 4 || pzData.options.length < 2)) return;
+  if (free && (pzData.all_legal || pzData.ranked || []).length < 2) return;
   puzzlePractice.push({ stage: pzData.stage, modeN, qLoss: Math.max(0, qLoss) });
   puzzlePractice = puzzlePractice.slice(-PRACTICE_WINDOW_SIZE);
   try {

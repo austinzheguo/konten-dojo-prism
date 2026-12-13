@@ -131,6 +131,16 @@ class DeepAnalysisTests(unittest.TestCase):
 
 
 class ScenarioTests(unittest.TestCase):
+    def test_mode_is_independent_of_the_number_of_legal_choices(self):
+        calls = [{"idx": i, "q": -j, "prob": 50, "label": name, "mjai": {"type": name}}
+                 for j, (i, name) in enumerate(((41, "pon"), (45, "none")))]
+        for mode in (0, 2, 4):
+            with self.subTest(mode=mode):
+                pz = bank_with(calls).build_puzzle_from_replay(**REPLAY, max_choices=mode)
+                self.assertEqual(pz["requested_num_choices"], mode)
+                self.assertEqual(len(pz["options"]), 2)
+                self.assertEqual(pz["num_choices"], 2 if mode else 0)
+
     def test_empty_specialized_pool_never_returns_a_generic_position(self):
         bank = bank_with([])
         bank.pool["all"].append({"valid_cands": [discard(1, 0), discard(2, .5)]})

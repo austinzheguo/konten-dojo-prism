@@ -639,6 +639,13 @@ class PuzzleBank:
 
         return collected
 
+    def _take_snapshot(self, stage: str, index: int) -> dict:
+        """Consume a shared snapshot across its scenario pools under self.lock."""
+        selected = self.pool[stage][index]
+        for pool in self.pool.values():
+            pool[:] = [item for item in pool if item is not selected]
+        return selected
+
     def _pop_matching(
         self,
         stage: str,
@@ -657,7 +664,7 @@ class PuzzleBank:
         if not cands:
             return None
         cands.sort()
-        return self.pool[stage].pop(cands[0][2])
+        return self._take_snapshot(stage, cands[0][2])
 
     @staticmethod
     def _puzzle_candidates(candidates: List[dict]) -> List[dict]:
@@ -854,6 +861,9 @@ class PuzzleBank:
             "stage": stage,
             "stage_cn": stage_cn,
             "turn": turn,
+            # A 4-choice drill can have just two legal calls, or extra riichi
+            # options. Preserve the selected mode independently of card count.
+            "requested_num_choices": num_choices,
             "num_choices": 0 if is_free else len(cands),
             "shanten": shanten,
             "waits": waits,
@@ -935,7 +945,7 @@ class PuzzleBank:
                         return (enough, has_trap, -abs(dq01 - 0.35))
 
                     best_i = max(range(len(pool_list)), key=lambda i: _score_fallback(pool_list[i]))
-                    picked = pool_list.pop(best_i)
+                    picked = self._take_snapshot(stage, best_i)
 
         if picked is None:
             raise RuntimeError(f"「{self.SCENARIO_CN[stage]}」暂未找到合适题目，请重试或切换场景")

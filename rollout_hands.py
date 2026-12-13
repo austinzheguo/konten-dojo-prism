@@ -29,18 +29,18 @@ def _take_from_hand(event):
     return []
 
 
-def _sample_hand(pool, size, draws, riichi, safe, rng):
-    """Approximate hand development using a fresh random hand and public turn count.
+def _sample_hand(pool, size, exchanges, riichi, safe, rng):
+    """Approximate hand development with a public budget of tile exchanges.
 
     A uniformly random 13-tile hand late in a round would almost never be
-    tenpai. Use one shanten-minimizing replacement opportunity per visible
-    draw instead. The trial tiles are proposals, not the simulated wall.
+    tenpai. Each opportunity proposes a shanten-minimizing replacement.
+    The trial tiles are proposals, not the simulated wall.
     Riichi is hard evidence of tenpai, so continue searching for that shape.
     """
     for _ in range(16 if riichi else 1):
         order = rng.sample(pool, len(pool))
         hand = order[:size]
-        limit = 48 if riichi else draws
+        limit = 48 if riichi else exchanges
         for tile in order[size:size + limit]:
             if riichienv.calculate_shanten(hand) == 0:
                 break
@@ -75,7 +75,9 @@ class PublicRolloutSampler:
         self.pov = pov
         self.others = [s for s in range(4) if s != pov]
         self.sizes = [13] * 4
-        self.draws = [0] * 4
+        draws = [0] * 4
+        hand_discards = [0] * 4
+        opened = set()
         self.riichi = set()
         self.safe = [set() for _ in range(4)]
         start = events[0]
@@ -91,7 +93,7 @@ class PublicRolloutSampler:
             actor = ev.get("actor")
             kind = ev["type"]
             if kind == "tsumo":
-                self.draws[actor] += 1
+                draws[actor] += 1
                 self.sizes[actor] += 1
                 if actor == pov:
                     known[ev["pai"]] += 1
@@ -102,6 +104,10 @@ class PublicRolloutSampler:
             elif kind == "reach":
                 self.riichi.add(actor)
             elif kind in _ACTIONS:
+                if kind in _OPEN_CALLS:
+                    opened.add(actor)
+                if kind == "dahai" and not ev["tsumogiri"]:
+                    hand_discards[actor] += 1
                 removed = _take_from_hand(ev)
                 self.sizes[actor] -= len(removed)
                 if actor != pov:
@@ -114,6 +120,10 @@ class PublicRolloutSampler:
             elif kind != "reach_accepted":
                 raise ValueError("公开推演遇到不支持的局面事件。")
             self.events.append(ev)
+        # A closed hand cannot improve on a tsumogiri. Open hands progress
+        # through calls too, so retain the turn-based approximation for them.
+        # Riichi overrides both estimates with a hard tenpai constraint.
+        self.exchanges = [draws[s] if s in opened else hand_discards[s] for s in range(4)]
         self.pool = []
         for tid, face in enumerate(_TILE_NAMES):
             if known[face]:
@@ -130,7 +140,7 @@ class PublicRolloutSampler:
         hidden = {}
         pool = self.pool
         for s in order:
-            sample = _sample_hand(pool, self.sizes[s], self.draws[s], s in self.riichi,
+            sample = _sample_hand(pool, self.sizes[s], self.exchanges[s], s in self.riichi,
                                   self.safe[s], rng)
             if sample is None:
                 return None

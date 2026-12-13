@@ -172,3 +172,113 @@ test("uncertainty is visible even with zero wins and missing simulations are not
   assert.equal(sample.min, 0);
   assert.match(sample.label, /缺 1 项/);
 });
+
+test("practice uses the requested format even when a call offers only two actions", async () => {
+  const call = { model: "Epsilon-Prism v760", score_version: "prism-v2", stage_key: "call",
+    requested_num_choices: 4, mortal_options: [
+      {action_idx:45, mjai_type:"none", label:"跳过", q:1, letter:"A"},
+      {action_idx:41, mjai_type:"pon", label:"碰", q:0, letter:"B"},
+    ] };
+  await ui.applyImportedJson(call, "puzzle");
+  run("puzzlePractice = []");
+  ui.answerPuzzle("B");
+  assert.equal(run("puzzlePractice.length"), 0, "imports stay outside the practice window");
+  run("pzData._imported = false; resetPuzzlePicks()");
+  ui.answerPuzzle("B");
+  assert.equal(run("puzzlePractice.length"), 1);
+  assert.equal(run("puzzlePractice[0].modeN"), 4);
+  assert.equal(run("summarizePractice(puzzlePractice).score"), 50);
+  run("pzData.requested_num_choices = 2; resetPuzzlePicks()");
+  ui.answerPuzzle("A");
+  run("delete pzData.requested_num_choices; resetPuzzlePicks()");
+  ui.answerPuzzle("A");
+  assert.equal(run("puzzlePractice.length"), 1, "warmups and old two-choice questions stay unscored");
+});
+
+test("a pre-answer reveal survives hiding, navigation and export, but a later reveal is harmless", async () => {
+  const input = { ...freeSnapshot(), hidden_hands: [[], [], [], []], ron_tiles:["2m"] };
+  await ui.applyImportedJson(input, "puzzle");
+  run("puzzlePractice = []; pzData._imported = false");
+  ui.togglePuzzleHiddenHands();
+  assert.match(nodes.pzHumanHand.innerHTML, /ron-danger/);
+  ui.togglePuzzleHiddenHands();
+  await ui.applyImportedJson(input, "puzzle");
+  ui.prevPuzzle();
+  ui.answerFreeAction(2);
+  assert.equal(run("puzzlePractice.length"), 0);
+  assert.match(nodes.pzAnswerPanel.innerHTML, /查看了暗牌，本题不计入/);
+  const saved = JSON.parse(JSON.stringify(ui.buildCurrentExportPayload().payload));
+  assert.equal(saved.assisted, true);
+  await ui.loadPuzzle();
+  run("pzData._imported = false");
+  ui.answerFreeAction(2);
+  ui.togglePuzzleHiddenHands();
+  assert.equal(run("puzzlePractice.length"), 1);
+  assert.equal(ui.buildCurrentExportPayload().payload.assisted, false);
+  await ui.applyImportedJson(saved, "puzzle");
+  assert.equal(run("pzData.assisted"), true);
+  ui.togglePuzzleHiddenHands();
+  assert.match(nodes.pzHumanHand.innerHTML, /ron-danger/);
+});
+
+test("a saved pon and added kan keep the called tile positions, including zero", async () => {
+  await ui.applyImportedJson(freeSnapshot(), "puzzle");
+  run(`pzData.board.melds[0] = [
+    {type:"pon", tiles:["E","E","E"], called:"E", called_idx:0},
+    {type:"kakan", tiles:["5p","5p","5pr","5p"], called:"5p", called_idx:1, added_idx:2}
+  ]`);
+  const saved = JSON.parse(JSON.stringify(ui.buildCurrentExportPayload().payload));
+  assert.equal(saved.self.melds[0].called_idx, 0);
+  await ui.applyImportedJson(saved, "puzzle");
+  assert.equal(run("pzData.board.melds[0][1].called_idx"), 1);
+  assert.equal(run("pzData.board.melds[0][1].added_idx"), 2);
+});
+
+test("the mistake queue and regular history stay aligned when going back and forward", async () => {
+  await ui.applyImportedJson(freeSnapshot(), "puzzle");
+  const base = JSON.parse(JSON.stringify(run("pzData")));
+  run(`msJob = {job_id:"test", items:[{label:"东1"},{label:"东2"},{label:"东3"}]};
+    pzStage = "riichi"; pzNumChoices = 4;`);
+  ui.fetch = async (url, req) => {
+    assert.equal(url, "/api/majsoul_load_turn");
+    const { item_index } = JSON.parse(req.body);
+    return { ok:true, json:async () => ({...base, mode:"single", majsoul_meta:{job_id:"test", item_index}}) };
+  };
+  await ui.loadMajsoulMistakeItem(0);
+  ui.answerPuzzle("1");
+  await ui.loadPuzzle();
+  assert.equal(nodes.prevPzBtn.disabled, false);
+  ui.answerPuzzle("2");
+  ui.prevPuzzle();
+  assert.match(nodes.msQueueBar.innerHTML, /1\/3 · 东1/);
+  assert.equal(run("pzBestPick"), "1");
+  await ui.loadPuzzle();
+  assert.match(nodes.msQueueBar.innerHTML, /2\/3 · 东2/);
+  assert.equal(run("pzBestPick"), "2");
+  await ui.loadMajsoulMistakeItem(0);
+  assert.equal(run("msJobIdx"), 0);
+  ui.prevPuzzle();
+  assert.equal(run("msJob"), null);
+  assert.equal(nodes.pzChoiceSel.value, "0");
+  await ui.loadPuzzle();
+  assert.equal(nodes.pzChoiceSel.value, "4");
+  assert.equal(nodes.pzScenarioSel.value, "riichi");
+  assert.equal(run("msJobIdx"), 0);
+  await ui.applyImportedJson(freeSnapshot(), "puzzle");
+  assert.equal(nodes.msQueueBar.style.display, "none");
+});
+
+test("late puzzle and mistake responses cannot overwrite a newly imported question", async () => {
+  for (const queue of [false, true]) {
+    let release;
+    ui.fetch = () => new Promise(resolve => { release = resolve; });
+    if (queue) run('msJob = {job_id:"late", items:[{label:"东1"}]}');
+    const pending = queue ? ui.loadMajsoulMistakeItem(0) : ui.loadPuzzle(true);
+    await ui.applyImportedJson(freeSnapshot(), "puzzle");
+    release({ok:true, json:async () => ({mode:"stale"})});
+    await pending;
+    assert.equal(run("pzData.mode"), "free");
+    assert.equal(run("msJob"), null);
+    assert.equal(nodes.genPuzzleBtn.disabled, false);
+  }
+});

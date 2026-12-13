@@ -342,7 +342,7 @@ async function openSavedDojoEntry(entryId, targetTab) {
     if (!res.ok) throw new Error(await res.text());
     const { payload } = await res.json();
     const tgt = targetTab === "play" ? "play" : "puzzle";
-    switchTab(tgt);
+    switchTab(tgt, false);
     await applyImportedJson(payload, tgt);
   } catch (e) {
     console.error(e);

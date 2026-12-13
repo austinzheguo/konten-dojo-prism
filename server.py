@@ -121,7 +121,7 @@ class GameSession:
         self._round_flags = {"riichi": False, "call": False}
         self._round_eval = self._make_empty_round_eval()
         self._recent_grades = []
-        self._match_eval = [{"play": DecisionStats(), "luck": []} for _ in range(4)]
+        self._match_eval = [{"play": DecisionStats(), "luck": [], "deal_ins": 0} for _ in range(4)]
         self._undo_stack: List[dict] = []
         self._match_uid: str = f"dojo_{self.seed}_{uuid.uuid4().hex[:6]}"
         self._full_review_cache: Optional[dict] = None
@@ -296,7 +296,7 @@ class GameSession:
             self._sync_all_present(fast_only=(idx_s < total - 1))
             self._process_new_log_events()
             if self.pending_round_summary is not None and idx_s < total - 1:
-                self.pending_round_summary = None
+                self._dismiss_round_summary_unlocked()
 
     def replay_from_steps(self, steps: List[Dict[str, int]]):
         """Deterministically fast-forward this session to an exported exact turn."""
@@ -328,7 +328,9 @@ class GameSession:
                 self._replay_steps_unlocked(target_steps)
             self._sync_all_present(fast_only=False)
 
-            self.pending_round_summary = None
+            # A snapshot of the next dealer's first decision can end at the
+            # exact step that settled the previous round and dealt this one.
+            self._dismiss_round_summary_unlocked()
             self.human_stats = snap["human_stats"]
             self._round_flags = snap["round_flags"]
             self._round_eval = snap["round_eval"]
@@ -371,7 +373,7 @@ class GameSession:
             elif t == "reach":
                 if ev["actor"] == self.human_seat:
                     self._round_flags["riichi"] = True
-            elif t in ("pon", "chi", "daiminkan", "ankan", "kakan"):
+            elif t in ("pon", "chi", "daiminkan", "kakan"):
                 if ev["actor"] == self.human_seat:
                     self._round_flags["call"] = True
             elif t == "hora":
@@ -397,7 +399,10 @@ class GameSession:
             total_deltas = [0, 0, 0, 0]
             ura_markers = []
             if hora_evs:
-                human_dealt_in = False
+                # A double ron counts as one deal-in for the discarder.
+                for seat in {he["target"] for he in hora_evs if he["actor"] != he["target"]}:
+                    self._match_eval[seat]["deal_ins"] += 1
+                self.human_stats["deal_ins"] = self._match_eval[self.human_seat]["deal_ins"]
                 for he in hora_evs:
                     actor = he["actor"]
                     target = he["target"]
@@ -411,8 +416,6 @@ class GameSession:
                         self.human_stats["wins"] += 1
                         if is_tsumo:
                             self.human_stats["tsumos"] += 1
-                    elif target == self.human_seat and not is_tsumo:
-                        human_dealt_in = True
                     win_hand = list(snap["hands"][actor])
                     win_tile = snap["last_tile"]
                     if is_tsumo and win_tile and win_tile in win_hand:
@@ -429,8 +432,6 @@ class GameSession:
                         "win_tile": win_tile,
                         "melds": snap["melds"][actor],
                     })
-                if human_dealt_in:
-                    self.human_stats["deal_ins"] += 1
             elif ryu_ev:
                 total_deltas = list(ryu_ev.get("deltas", [0, 0, 0, 0]))
 
@@ -525,15 +526,19 @@ class GameSession:
             self._process_new_log_events()
             return self.get_ui_state()
 
+    def _dismiss_round_summary_unlocked(self):
+        """Advance the log boundary without disturbing the current undo history."""
+        self.pending_round_summary = None
+        if self._pending_next_kyoku_idx is not None:
+            self.kyoku_start_idx = self._pending_next_kyoku_idx
+            self._round_flags = {"riichi": False, "call": False}
+            self.human_stats["rounds"] += 1
+        self._pending_round_end_idx = None
+        self._pending_next_kyoku_idx = None
+
     def continue_next_round(self):
         with self.lock:
-            self.pending_round_summary = None
-            if self._pending_next_kyoku_idx is not None:
-                self.kyoku_start_idx = self._pending_next_kyoku_idx
-                self._round_flags = {"riichi": False, "call": False}
-                self.human_stats["rounds"] += 1
-            self._pending_round_end_idx = None
-            self._pending_next_kyoku_idx = None
+            self._dismiss_round_summary_unlocked()
             self._undo_stack.clear()
             return self.get_ui_state()
 
@@ -587,11 +592,14 @@ class GameSession:
         legal_ui = []
         if not self.env.done() and self.pending_round_summary is None and h in self.obs_map:
             seen_legal = set()
-            for idx, act in enumerate(self.obs_map[h].legal_actions()):
+            obs = self.obs_map[h]
+            for idx, act in enumerate(obs.legal_actions()):
                 item = action_to_ui(idx, act)
                 if item["consume"]:
                     item["consume"] = sorted(item["consume"], key=sort_tile_key)
-                dedup_key = (item["kind"], item["tile"], tuple(item["consume"]))
+                if item["kind"] == "discard":
+                    item["tsumogiri"] = act.tile == obs.drawn_tile
+                dedup_key = (item["kind"], item["tile"], tuple(item["consume"]), item.get("tsumogiri"))
                 if dedup_key in seen_legal:
                     continue
                 seen_legal.add(dedup_key)
@@ -673,7 +681,7 @@ class GameSession:
             for s in range(4):
                 g_luck = aggregate_game_luck(self._match_eval[s]["luck"])
                 base_p = self._match_eval[s]["play"].score
-                d_ins = self.human_stats["deal_ins"] if s == h else 0
+                d_ins = self._match_eval[s]["deal_ins"]
                 _, mtag = compute_macro_play_bonus(g_luck, rks[s], sc[s], d_ins)
                 standings.append({
                     "seat": (s - h) % 4,
@@ -683,6 +691,7 @@ class GameSession:
                     "rank": rks[s],
                     "avg_play": base_p,
                     "avg_luck": g_luck,
+                    "deal_ins": d_ins,
                     "macro_tag": mtag,
                 })
             standings.sort(key=lambda x: x["rank"])

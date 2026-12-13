@@ -289,16 +289,8 @@ function render() {
   renderSharedTable("", gState, gState.shanten, gState.waits, gState.at_furiten, canWin, revealHands);
   syncRevealHandsBtn("playRevealBtn", !!gState.hidden_hands, playShowHiddenHands);
 
-  // Map legal discard actions by tile string (and keep exact idx)
-  const discardMap = {};
-  const nonDiscard = [];
-  for (const a of legal) {
-    if (a.kind === "discard") {
-      if (!(a.tile in discardMap)) discardMap[a.tile] = a.idx;
-    } else {
-      nonDiscard.push(a);
-    }
-  }
+  const discards = legal.filter(a => a.kind === "discard");
+  const nonDiscard = legal.filter(a => a.kind !== "discard");
 
   // Highlight the top discard only when the suggestion panel is expanded.
   let hintPai = null;
@@ -315,7 +307,9 @@ function render() {
   hoveredPlayPai = null;
   document.getElementById("humanHand").innerHTML = hand.map((pai, i) => {
     const isLastDrawn = gState.has_drawn_gap && i === hand.length - 1;
-    const actIdx = discardMap[pai];
+    // The drawn copy can have a different action index even for the same face.
+    const actIdx = discards.find(a => a.tile === pai &&
+      (a.tsumogiri == null || a.tsumogiri === isLastDrawn))?.idx;
     const canPlay = actIdx !== undefined && !busy;
     let extra = isLastDrawn ? "drawn-gap " : "";
     extra += canPlay ? "playable " : "disabled ";
@@ -332,7 +326,7 @@ function render() {
     bar.innerHTML = `<span style="font-size:12px;color:#7dd3fc;">他家思考中…</span>`;
   } else if (nonDiscard.length === 0) {
     bar.classList.remove("has-actions");
-    bar.innerHTML = Object.keys(discardMap).length > 0
+    bar.innerHTML = discards.length > 0
       ? `<span style="font-size:12px;color:#99c7b7;">轮到你切牌 —— 点击下方手牌</span>`
       : "";
   } else {

@@ -41,6 +41,18 @@ def see(hand):
 
 
 class RolloutHandsTests(unittest.TestCase):
+    def test_tsumogiri_does_not_improve_a_closed_hand(self):
+        env = response()
+        events = env.mjai_log[1:]
+        sampler = PublicRolloutSampler(env.game_mode, events, 2)
+        self.assertEqual(sampler.exchanges, [0, 0, 0, 0])
+        changed = deepcopy(events)
+        discard = next(e for e in changed if e["type"] == "dahai" and e["actor"] != 2)
+        discard["tsumogiri"] = False
+        after = PublicRolloutSampler(env.game_mode, changed, 2)
+        self.assertEqual(after.exchanges[discard["actor"]], 1)
+        self.assertEqual(sum(after.exchanges), 1)
+
     def test_only_paired_settlements_count_and_standard_error_uses_settled_n(self):
         totals = {i: _empty_stats() for i in (0, 1)}
         for delta, completed in [(1000, True), (-50000, False), (-1000, True)]:
@@ -163,7 +175,10 @@ class RolloutHandsTests(unittest.TestCase):
             if env.current_claims and action != A.PON:
                 obs = advance(env, obs)
             obs = advance(env, obs, seat, action)
-        world, history = PublicRolloutSampler(env.game_mode, env.mjai_log[1:], 2).sample(random.Random(2))
+        sampler = PublicRolloutSampler(env.game_mode, env.mjai_log[1:], 2)
+        self.assertEqual(sampler.exchanges[0], sum(e["type"] == "tsumo" and e["actor"] == 0
+                                                   for e in env.mjai_log))
+        world, history = sampler.sample(random.Random(2))
         self.assertEqual(world.current_claims[2][0].action_type, A.RON)
         self.assertEqual(history[-1]["type"], "kakan")
         self.assertEqual(history[-1]["consumed"], ["5mr", "5m", "5m"])
